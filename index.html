@@ -46,9 +46,9 @@ h3{font-size:.97rem}
 .map-card,.feed{background:var(--paper);border:1px solid var(--line);border-radius:18px;overflow:hidden}
 .map-card{position:relative}
 .map-toolbar{display:flex;gap:8px;align-items:center;padding:11px 12px;position:relative;z-index:500}
-.map-toolbar button{min-width:42px;flex-shrink:0}
+.map-toolbar > button{min-width:42px;flex-shrink:0;padding-inline:11px;font-size:.84rem;white-space:nowrap}
 .search{min-width:0;width:100%;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:white;color:var(--ink)}
-.search-results{position:absolute;top:61px;left:12px;right:61px;border:1px solid var(--line);background:var(--paper);border-radius:12px;padding:4px;box-shadow:0 12px 30px #152d3333;max-height:240px;overflow:auto}
+.search-results{position:absolute;top:100%;left:12px;right:12px;border:1px solid var(--line);background:var(--paper);border-radius:12px;padding:4px;box-shadow:0 12px 30px #152d3333;max-height:240px;overflow:auto}
 .search-results button{display:block;width:100%;text-align:left;background:none;border:0;border-radius:8px;padding:10px 12px}
 .search-results button:hover{background:var(--pale)}
 #map{height:clamp(430px,65vh,760px);background:#f4f4eb;isolation:isolate;z-index:0}
@@ -147,7 +147,7 @@ fieldset legend{font-weight:700;font-size:.9rem}
   <section class="map-card" aria-label="Карта озёр Челябинской области">
     <div class="map-toolbar">
       <input id="search" class="search" type="search" placeholder="Найти озеро" aria-label="Найти озеро" autocomplete="off">
-      <button id="reset" class="soft" type="button" aria-label="Обзор области" title="Обзор области">◎</button>
+      <button id="reset" class="soft" type="button">Вся область</button>
       <div id="results" class="search-results" hidden></div>
     </div>
     <div id="selection" class="map-help" hidden>
@@ -223,6 +223,12 @@ document.addEventListener('DOMContentLoaded', () => {
   const preventPageZoom = (event) => event.preventDefault();
   document.addEventListener('gesturestart', preventPageZoom, {passive:false});
   document.addEventListener('gesturechange', preventPageZoom, {passive:false});
+  // Cancel the browser's pinch without stopping Leaflet from receiving touch events.
+  const preventViewportPinch = (event) => {
+    if (event.touches.length > 1 && event.cancelable) event.preventDefault();
+  };
+  document.addEventListener('touchstart', preventViewportPinch, {capture:true,passive:false});
+  document.addEventListener('touchmove', preventViewportPinch, {capture:true,passive:false});
   document.addEventListener('wheel', (event) => {
     if (event.ctrlKey) preventPageZoom(event);
   }, {passive:false});
@@ -531,7 +537,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return {id,name,lat,lon,bounds:envelope,polygons,extent:(x2-x1)*(y2-y1)};
     }).sort((a,b)=>b.extent-a.extent);
     $('map-load').remove();
-    map = L.map('map',{maxBounds:bounds.pad(.2),maxBoundsViscosity:.95,minZoom:5,maxZoom:18,preferCanvas:true})
+    map = L.map('map',{maxBounds:bounds.pad(.2),maxBoundsViscosity:.95,minZoom:5,maxZoom:18,bounceAtZoomLimits:false,preferCanvas:true})
       .fitBounds(bounds,{padding:[16,16]});
     map.attributionControl.setPrefix('<a href="https://leafletjs.com/">Leaflet</a>');
     map.attributionControl.addAttribution('&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>');
@@ -798,7 +804,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (event.key === 'Escape') $('results').hidden = true;
   };
   document.addEventListener('click', event => { if (!event.target.closest('.map-toolbar')) $('results').hidden = true; });
-  $('reset').onclick = () => { search.value=''; $('results').hidden=true; map?.fitBounds(bounds,{padding:[16,16]}); };
+  $('reset').onclick = () => {
+    search.value = '';
+    $('results').hidden = true;
+    map?.stop().closePopup().fitBounds(bounds,{padding:[16,16],animate:false});
+  };
   $('add').onclick = () => {
     if (!demo && !token) {
       if (!maxLaunchData()) { location.assign('/open-in-max'); return; }
