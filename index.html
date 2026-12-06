@@ -25,7 +25,7 @@ header{background:#122a31;color:#f8f8ed;border-bottom:1px solid #315054}
 .brand-icon{width:42px;height:42px;display:block;flex:none;border-radius:50%;border:1px solid #637968;background:#062724}
 .account{font-size:.82rem;color:#d1e4dc;text-align:right}
 .account-tools{display:flex;gap:10px;align-items:center}
-.account-tools button{border:1px solid #76918a;background:#25453f;color:#fff;border-radius:8px;padding:5px 9px;font-size:.8rem}
+.account-tools button,.account-tools a{border:1px solid #76918a;background:#25453f;color:#fff;border-radius:8px;padding:7px 9px;font-size:.8rem;text-decoration:none}
 main{padding-bottom:calc(32px + env(safe-area-inset-bottom))}
 .intro{display:flex;justify-content:space-between;align-items:end;gap:18px;padding:31px 0 23px}
 .intro p{margin:8px 0 0;color:var(--muted)}
@@ -127,7 +127,7 @@ fieldset legend{font-weight:700;font-size:.9rem}
 </style>
 </head>
 <body>
-<header><div class="top"><div class="brand"><img class="brand-icon" src="/assets/klev-urala-icon.png" width="42" height="42" alt=""> Клёв Урала</div><div class="account-tools"><span class="account" id="account">Гость</span><button id="admin-open" type="button" hidden>Админ-панель</button></div></div></header>
+<header><div class="top"><div class="brand"><img class="brand-icon" src="/assets/klev-urala-icon.png" width="42" height="42" alt=""> Клёв Урала</div><div class="account-tools"><span class="account" id="account" hidden>Гость</span><a id="max-login" href="/open-in-max">Войти через MAX</a><button id="admin-open" type="button" hidden>Админ-панель</button></div></div></header>
 <main>
 <section class="intro">
   <div><div class="region">Челябинская область</div><h1>Где клюёт?</h1><p>Свежие отметки рыбаков на озёрах. Каждая видна 5 часов.</p></div>
@@ -203,7 +203,7 @@ fieldset legend{font-weight:700;font-size:.9rem}
   <button id="thread-older" type="button" class="soft" hidden>Ранние комментарии</button>
   <div id="thread-log" class="thread-log" aria-label="Комментарии"></div>
   <p id="thread-message" class="error" role="status" hidden></p>
-  <p id="thread-guest" class="notice" hidden>Чтобы написать или ответить, откройте приложение через бота MAX.</p>
+  <p id="thread-guest" class="notice" hidden>Чтобы написать или ответить, <a id="thread-login" href="/open-in-max">войдите через MAX</a>.</p>
   <form id="thread-form" hidden>
     <div id="thread-reply" class="reply-strip" hidden>
       <p class="quote" id="thread-reply-label"></p>
@@ -543,13 +543,21 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     render();
   }
+  function maxLaunchData() {
+    const launch = new URLSearchParams(location.hash.slice(1)).getAll('WebAppData');
+    return launch.length <= 1 && (window.WebApp?.initData || launch[0]);
+  }
   async function signIn(contact) {
-    if (demo) { $('account').textContent = 'Демо · данные на устройстве'; return; }
-    const params = new URLSearchParams(location.hash.slice(1));
-    const launch = params.getAll('WebAppData');
-    if (launch.length > 1) return;
-    const data = window.WebApp?.initData || launch[0];
+    if (demo) {
+      $('max-login').hidden = true;
+      $('account').hidden = false;
+      $('account').textContent = 'Демо · данные на устройстве';
+      return;
+    }
+    const data = maxLaunchData();
     if (!data) return;
+    $('max-login').hidden = true;
+    $('account').hidden = false;
     $('account').textContent = 'Проверяем вход…';
     try {
       const session = await api('auth',contact ? {initData:data,contact} : {initData:data});
@@ -711,6 +719,13 @@ document.addEventListener('DOMContentLoaded', () => {
     } finally { if (generation === threadGeneration) commentRequest = false; }
   }
   $('thread-close').onclick = () => threadDialog.close();
+  $('thread-login').onclick = (event) => {
+    if (!maxLaunchData()) return;
+    event.preventDefault();
+    threadDialog.close();
+    if (needsContact) $('share-contact').focus();
+    else showToast('Проверяем вход в MAX. Если вход не завершится, откройте приложение заново.');
+  };
   threadDialog.onclose = () => { threadGeneration++; thread = null; };
   $('thread-older').onclick = () => loadComments(true);
   $('thread-reply-cancel').onclick = () => setReply(null);
@@ -775,9 +790,9 @@ document.addEventListener('DOMContentLoaded', () => {
   $('reset').onclick = () => { search.value=''; $('results').hidden=true; map?.fitBounds(bounds,{padding:[16,16]}); };
   $('add').onclick = () => {
     if (!demo && !token) {
-      if (needsContact) $('welcome').scrollIntoView({block:'nearest'});
-      showToast(needsContact ? 'Для публикации нажмите «Поделиться номером».' :
-        'Чтобы поставить метку, откройте приложение через бота MAX.');
+      if (!maxLaunchData()) { location.assign('/open-in-max'); return; }
+      if (needsContact) $('share-contact').focus();
+      showToast(needsContact ? 'Для публикации нажмите «Поделиться номером».' : 'Проверяем вход в MAX.');
       return;
     }
     if (!map) { showToast('Дождитесь загрузки карты.'); return; }

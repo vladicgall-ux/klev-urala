@@ -340,6 +340,24 @@ def application(environ, start_response):
 
     try:
         now = int(time.time())
+        if path == "/open-in-max" and method == "GET":
+            try:
+                target = max_chat.mini_app_link(BOT_TOKEN)
+            except (max_chat.MaxApiError, OSError, ValueError, http.client.HTTPException):
+                target = None
+            if not target:
+                body = ("<!doctype html><html lang='ru'><meta charset='utf-8'>"
+                        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+                        "<title>Вход в «Клёв Урала»</title><p>Откройте бота «Клёв Урала» в MAX "
+                        "и нажмите синюю кнопку запуска.</p><a href='/'>Вернуться к карте</a></html>").encode()
+                start_response("503 Service Unavailable", [
+                    ("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store"),
+                    ("Content-Length", str(len(body))),
+                ])
+                return [body]
+            start_response("302 Found", [("Location", target), ("Cache-Control", "no-store")])
+            return [b""]
+
         if path == max_chat.WEBHOOK_PATH and method == "POST":
             max_webhook(environ, now)
             return json_result(start_response, "200 OK", {"ok": True})

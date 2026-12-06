@@ -2,6 +2,7 @@
 import http.client
 import json
 import os
+import re
 import ssl
 import time
 from functools import lru_cache
@@ -20,7 +21,9 @@ WELCOME = (
 
 
 class MaxApiError(Exception):
-    pass
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 def app_url():
@@ -52,7 +55,7 @@ def max_request(bot_token, method, path, payload=None):
         conn.request(method, path, body=body, headers=headers)
         response = conn.getresponse()
         if response.status >= 300:
-            raise MaxApiError(f"MAX API HTTP {response.status}")
+            raise MaxApiError(f"MAX API HTTP {response.status}", response.status)
         data = json.loads(response.read(256 * 1024))
         if not isinstance(data, dict) or data.get("success") is False:
             raise MaxApiError("MAX API отклонил запрос.")
@@ -78,11 +81,19 @@ def register_webhook(app_url_value, bot_token, secret):
 
 
 @lru_cache(maxsize=1)
-def bot_id(bot_token):
-    identifier = max_request(bot_token, "GET", "/me").get("user_id")
-    if type(identifier) is not int or identifier <= 0:
-        raise MaxApiError("MAX не вернул ID бота.")
-    return identifier
+def bot_profile(bot_token):
+    return max_request(bot_token, "GET", "/me")
+
+
+def mini_app_link(bot_token):
+    username = os.environ.get("MAX_BOT_USERNAME", "").strip()
+    if not username and bot_token:
+        username = bot_profile(bot_token).get("username")
+    if isinstance(username, str):
+        username = username.removeprefix("@")
+        if re.fullmatch(r"[A-Za-z0-9_]{1,64}", username):
+            return f"https://max.ru/{username}?startapp"
+    return None
 
 
 def welcome_event(update):
@@ -116,10 +127,27 @@ def welcome_event(update):
 
 
 def send_welcome(bot_token, user_id):
-    keyboard = {"type": "inline_keyboard", "payload": {"buttons": [[{
-        "type": "open_app", "text": "Открыть карту", "contact_id": bot_id(bot_token),
-    }]]}}
     query = urlencode({"user_id": user_id})
-    max_request(bot_token, "POST", "/messages?" + query, {
-        "text": WELCOME, "attachments": [keyboard],
-    })
+    path = "/messages?" + query
+    try:
+        identifier = bot_profile(bot_token).get("user_id")
+        if type(identifier) is not int or identifier <= 0:
+            raise MaxApiError("MAX не вернул ID бота.")
+    except (MaxApiError, OSError, ValueError, http.client.HTTPException):
+        identifier = None
+    if identifier is not None:
+        keyboard = {"type": "inline_keyboard", "payload": {"buttons": [[{
+            "type": "open_app", "text": "Открыть карту", "contact_id": identifier,
+        }]]}}
+        try:
+            max_request(bot_token, "POST", path, {"text": WELCOME, "attachments": [keyboard]})
+            return
+        except MaxApiError as exc:
+            if exc.status not in (400, 404, 422):
+                raise
+    try:
+        link = mini_app_link(bot_token)
+    except (MaxApiError, OSError, ValueError, http.client.HTTPException):
+        link = None
+    message = WELCOME.replace("«Открыть карту»", "синюю кнопку запуска в чате")
+    max_request(bot_token, "POST", path, {"text": message + (f"\n\n{link}" if link else "")})
