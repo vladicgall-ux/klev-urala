@@ -392,6 +392,8 @@ def application(environ, start_response):
 
 
 if __name__ == "__main__":
-    with make_server("127.0.0.1", int(os.environ.get("PORT", "8000")), application) as server:
-        print(f"http://127.0.0.1:{server.server_port}", flush=True)
+    configured_port = os.environ.get("PORT")
+    host = "0.0.0.0" if configured_port else "127.0.0.1"
+    with make_server(host, int(configured_port or "8000"), application) as server:
+        print(f"http://{host}:{server.server_port}", flush=True)
         server.serve_forever()
