@@ -38,6 +38,8 @@ h3{font-size:.97rem}
 .primary{color:#13312b;background:var(--gold);white-space:nowrap}
 .primary:hover{background:#ffc357}
 .soft{background:#e8eee6;color:#214139}
+.welcome{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:14px 16px;margin-bottom:16px;background:#e8eee6;border:1px solid var(--line);border-radius:14px}
+.welcome p{color:var(--muted);font-size:.9rem;margin-top:3px}
 .layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,335px);gap:16px;align-items:start}
 .map-card,.feed{background:var(--paper);border:1px solid var(--line);border-radius:18px;overflow:hidden}
 .map-card{position:relative}
@@ -112,7 +114,7 @@ fieldset legend{font-weight:700;font-size:.9rem}
 .reply-strip button{min-height:44px}
 .thread-dialog textarea{min-height:68px}
 @media(max-width:760px){.layout{grid-template-columns:1fr}.intro{align-items:flex-start;flex-direction:column;gap:12px;padding:23px 0 15px}.top{min-height:55px}.items{max-height:none}#map{height:52svh;min-height:330px}.feed{padding:13px}}
-@media(max-width:480px){.map-help{align-items:flex-start;flex-direction:column}}
+@media(max-width:480px){.map-help,.welcome{align-items:flex-start;flex-direction:column}}
 @media(pointer:coarse){.top button,.filters button,.reply-action{min-height:44px}}
 @media(max-width:620px){
   .brand{font-size:clamp(16px,4.7vw,21px)}
@@ -128,6 +130,13 @@ fieldset legend{font-weight:700;font-size:.9rem}
 <section class="intro">
   <div><div class="region">Челябинская область</div><h1>Где клюёт?</h1><p>Свежие отметки рыбаков на озёрах. Каждая видна 5 часов.</p></div>
   <button class="primary" id="add" type="button">＋ Поставить метку</button>
+</section>
+<section id="welcome" class="welcome" aria-labelledby="welcome-title" hidden>
+  <div><h2 id="welcome-title">Добро пожаловать в «Клёв Урала»!</h2>
+    <p>Подтвердите номер один раз, чтобы ставить метки и общаться с рыбаками.</p>
+    <p>Номер нужен только для проверки и не сохраняется. Смотреть карту можно без входа.</p>
+  </div>
+  <button class="primary" id="share-contact" type="button">Поделиться номером</button>
 </section>
 <div class="layout">
   <section class="map-card" aria-label="Карта озёр Челябинской области">
@@ -218,6 +227,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let markers = [], filter = 'all', clockOffset = 0, picking = false;
   let mapPins = new Map(), visualKey = '', refreshPending = false;
   let thread = null, replyTo = null, threadGeneration = 0, commentRequest = false;
+  let needsContact = false;
   let threadComments = [], moreComments = false, threadExpired = false;
   let localDemo = readDemo();
   const now = () => Math.floor(Date.now()/1000 + clockOffset);
@@ -502,7 +512,7 @@ document.addEventListener('DOMContentLoaded', () => {
     map.on('click', (event) => { if (picking) showPoint(event.latlng); });
     render();
   }
-  async function signIn() {
+  async function signIn(contact) {
     if (demo) { $('account').textContent = 'Демо · данные на устройстве'; return; }
     const params = new URLSearchParams(location.hash.slice(1));
     const launch = params.getAll('WebAppData');
@@ -511,8 +521,16 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!data) return;
     $('account').textContent = 'Проверяем вход…';
     try {
-      const session = await api('auth',{initData:data});
+      const session = await api('auth',contact ? {initData:data,contact} : {initData:data});
+      if (session.contactRequired) {
+        needsContact = true;
+        $('welcome').hidden = false;
+        $('account').textContent = 'Гость';
+        return;
+      }
       token = session.token;
+      needsContact = false;
+      $('welcome').hidden = true;
       $('admin-open').hidden = !session.admin;
       $('account').textContent = 'Вход через MAX';
       if (threadDialog.open && !threadExpired) {
@@ -525,6 +543,25 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast(error.message);
     }
   }
+  $('share-contact').onclick = async () => {
+    const button = $('share-contact');
+    const bridge = window.WebApp;
+    if (typeof bridge?.requestContact !== 'function') {
+      showToast('Откройте приложение в мобильном MAX, чтобы подтвердить номер.');
+      return;
+    }
+    button.disabled = true;
+    try {
+      const contact = await bridge.requestContact();
+      if (!contact?.phone || !contact?.hash) {
+        showToast('Номер не передан. Карту можно смотреть без входа.');
+        return;
+      }
+      await signIn({phone:contact.phone,authDate:contact.authDate,hash:contact.hash});
+    } catch {
+      showToast('Номер не передан. Можно попробовать ещё раз или продолжить просмотр карты.');
+    } finally { button.disabled = false; }
+  };
   async function heartbeat() {
     if (!token || document.hidden) return;
     try { await api('presence',{}); } catch { /* The next visible update retries. */ }
@@ -706,7 +743,12 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('click', event => { if (!event.target.closest('.map-toolbar')) $('results').hidden = true; });
   $('reset').onclick = () => { search.value=''; $('results').hidden=true; map?.fitBounds(bounds,{padding:[16,16]}); };
   $('add').onclick = () => {
-    if (!demo && !token) { showToast('Чтобы поставить метку, откройте приложение через бота MAX.'); return; }
+    if (!demo && !token) {
+      if (needsContact) $('welcome').scrollIntoView({block:'nearest'});
+      showToast(needsContact ? 'Для публикации нажмите «Поделиться номером».' :
+        'Чтобы поставить метку, откройте приложение через бота MAX.');
+      return;
+    }
     if (!map) { showToast('Дождитесь загрузки карты.'); return; }
     if (!picking) startPicking();
   };

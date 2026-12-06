@@ -50,6 +50,9 @@ def database():
             joined INTEGER NOT NULL, last_seen INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS users_last_seen ON users(last_seen);
+        CREATE TABLE IF NOT EXISTS verified_contacts (
+            author INTEGER PRIMARY KEY, verified_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS marker_ids (
             singleton INTEGER PRIMARY KEY CHECK(singleton = 1), last_id INTEGER NOT NULL
         );
@@ -99,12 +102,32 @@ def profile_text(value):
     return " ".join(value.encode("utf-8", errors="replace").decode().split())[:80]
 
 
+def verify_contact(contact, author, now):
+    if not isinstance(contact, dict):
+        raise ApiError("400 Bad Request", "Подтвердите номер в окне MAX.")
+    phone, auth_date, signature = (contact.get(field) for field in ("phone", "authDate", "hash"))
+    if isinstance(auth_date, int) and not isinstance(auth_date, bool):
+        auth_date = str(auth_date)
+    if (not isinstance(phone, str) or not re.fullmatch(r"\+?[0-9]{7,15}", phone)
+            or not isinstance(auth_date, str) or not re.fullmatch(r"[0-9]{10}|[0-9]{13}", auth_date)
+            or not isinstance(signature, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", signature)):
+        raise ApiError("401 Unauthorized", "MAX не подтвердил номер. Попробуйте ещё раз.")
+    timestamp = int(auth_date) / (1000 if len(auth_date) == 13 else 1)
+    if not -60 <= now - timestamp <= 900:
+        raise ApiError("401 Unauthorized", "Подтверждение устарело. Запросите номер ещё раз.")
+    message = f"authDate={auth_date}\nphone={phone.removeprefix('+')}\nuserId={author}"
+    expected = hmac.new(BOT_TOKEN.encode(), message.encode(), "sha256").hexdigest()
+    if not hmac.compare_digest(expected, signature.lower()):
+        raise ApiError("401 Unauthorized", "MAX не подтвердил номер. Попробуйте ещё раз.")
+
+
 def session_author(conn, environ, now):
     auth = environ.get("HTTP_AUTHORIZATION", "")
     token = auth.removeprefix("Bearer ")
     if auth.startswith("Bearer ") and re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
         session = conn.execute(
-            "SELECT author FROM sessions WHERE token_hash = ? AND expires > ?",
+            "SELECT s.author FROM sessions s JOIN verified_contacts v ON v.author = s.author "
+            "WHERE s.token_hash = ? AND s.expires > ?",
             (hashlib.sha256(token.encode()).hexdigest(), now),
         ).fetchone()
         if session:
@@ -284,12 +307,19 @@ def application(environ, start_response):
     try:
         now = int(time.time())
         if path == "/api/auth" and method == "POST":
-            raw = request_json(environ).get("initData")
+            data = request_json(environ)
+            raw = data.get("initData")
             if not isinstance(raw, str):
                 raise ApiError("400 Bad Request", "Вход доступен через MAX.")
             author, name, username = validate_max(raw, now)
             token = secrets.token_urlsafe(32)
             with closing(database()) as conn, conn:
+                contact_verified = conn.execute("SELECT 1 FROM verified_contacts WHERE author = ?", (author,)).fetchone()
+                if contact_verified is None:
+                    if "contact" not in data:
+                        return json_result(start_response, "200 OK", {"contactRequired": True})
+                    verify_contact(data["contact"], author, now)
+                    conn.execute("INSERT OR IGNORE INTO verified_contacts VALUES (?, ?)", (author, now))
                 conn.execute("DELETE FROM sessions WHERE expires <= ?", (now,))
                 conn.execute("INSERT INTO sessions VALUES (?, ?, ?)",
                              (hashlib.sha256(token.encode()).hexdigest(), author, now + SESSION_LIFETIME))
