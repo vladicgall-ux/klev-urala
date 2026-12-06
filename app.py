@@ -261,6 +261,15 @@ def application(environ, start_response):
             ("Referrer-Policy", "strict-origin-when-cross-origin"),
         ])
         return [body]
+    if path == "/assets/klev-urala-icon.png" and method == "GET":
+        body = (ROOT / "assets" / "klev-urala-icon.png").read_bytes()
+        start_response("200 OK", [
+            ("Content-Type", "image/png"),
+            ("Content-Length", str(len(body))),
+            ("Cache-Control", "public, max-age=86400"),
+            ("X-Content-Type-Options", "nosniff"),
+        ])
+        return [body]
     if path == "/map/chelyabinsk.json" and method == "GET":
         body = MAP_FILE.read_bytes()
         headers = [("Content-Type", "application/json"), ("Cache-Control", "public, max-age=3600"),

@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#122a31">
 <title>Клёв Урала · Карта рыбалки</title>
+<link rel="icon" type="image/png" sizes="192x192" href="/assets/klev-urala-icon.png">
+<link rel="apple-touch-icon" sizes="192x192" href="/assets/klev-urala-icon.png">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin>
 <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin></script>
 <script async src="https://st.max.ru/js/max-web-app.js"></script>
@@ -20,7 +22,7 @@ header{background:#122a31;color:#f8f8ed;border-bottom:1px solid #315054}
 .top,main{max-width:1450px;margin:auto;padding-left:max(env(safe-area-inset-left),clamp(16px,4vw,60px));padding-right:max(env(safe-area-inset-right),clamp(16px,4vw,60px))}
 .top{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:72px}
 .brand{font-size:clamp(18px,3vw,23px);font-weight:850;letter-spacing:-.04em;display:flex;gap:10px;align-items:center}
-.brand b{color:#122a31;background:var(--gold);border-radius:50%;width:32px;height:32px;display:grid;place-items:center;flex:none}
+.brand-icon{width:42px;height:42px;display:block;flex:none;border-radius:50%;border:1px solid #637968;background:#062724}
 .account{font-size:.82rem;color:#d1e4dc;text-align:right}
 .account-tools{display:flex;gap:10px;align-items:center}
 .account-tools button{border:1px solid #76918a;background:#25453f;color:#fff;border-radius:8px;padding:5px 9px;font-size:.8rem}
@@ -121,7 +123,7 @@ fieldset legend{font-weight:700;font-size:.9rem}
 </style>
 </head>
 <body>
-<header><div class="top"><div class="brand"><b aria-hidden="true">≈</b> Клёв Урала</div><div class="account-tools"><span class="account" id="account">Гость</span><button id="admin-open" type="button" hidden>Админ-панель</button></div></div></header>
+<header><div class="top"><div class="brand"><img class="brand-icon" src="/assets/klev-urala-icon.png" width="42" height="42" alt=""> Клёв Урала</div><div class="account-tools"><span class="account" id="account">Гость</span><button id="admin-open" type="button" hidden>Админ-панель</button></div></div></header>
 <main>
 <section class="intro">
   <div><div class="region">Челябинская область</div><h1>Где клюёт?</h1><p>Свежие отметки рыбаков на озёрах. Каждая видна 5 часов.</p></div>
