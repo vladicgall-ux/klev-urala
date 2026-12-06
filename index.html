@@ -320,8 +320,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     $('map-load').remove();
     map = L.map('map',{maxBounds:bounds,maxBoundsViscosity:.85,minZoom:6}).fitBounds(bounds);
-    const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
-      maxZoom:19, attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+    const tiles = L.tileLayer('https://tile.opentopomap.org/{z}/{x}/{y}.png',{
+      maxZoom:19, maxNativeZoom:17, attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, SRTM · <a href="https://opentopomap.org/about#verwendung">OpenTopoMap</a> (CC BY-SA)'
     }).addTo(map);
     let tileErrors = 0;
     tiles.on('tileerror', () => {
