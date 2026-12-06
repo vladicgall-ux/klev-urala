@@ -21,7 +21,7 @@ import max_chat
 
 ROOT = Path(__file__).resolve().parent
 DATABASE = Path(os.environ.get("FISH_DB", ROOT / "data" / "markers.sqlite3"))
-BOT_TOKEN = os.environ.get("MAX_BOT_TOKEN", "")
+BOT_TOKEN = os.environ.get("MAX_BOT_TOKEN", "").strip()
 ADMIN_IDS = frozenset(os.environ.get("MAX_ADMIN_IDS", "").replace(",", " ").split())
 LIFETIME = 5 * 3600
 SESSION_LIFETIME = 12 * 3600
@@ -341,20 +341,7 @@ def application(environ, start_response):
     try:
         now = int(time.time())
         if path == "/open-in-max" and method == "GET":
-            try:
-                target = max_chat.mini_app_link(BOT_TOKEN)
-            except (max_chat.MaxApiError, OSError, ValueError, http.client.HTTPException):
-                target = None
-            if not target:
-                body = ("<!doctype html><html lang='ru'><meta charset='utf-8'>"
-                        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-                        "<title>Вход в «Клёв Урала»</title><p>Откройте бота «Клёв Урала» в MAX "
-                        "и нажмите синюю кнопку запуска.</p><a href='/'>Вернуться к карте</a></html>").encode()
-                start_response("503 Service Unavailable", [
-                    ("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store"),
-                    ("Content-Length", str(len(body))),
-                ])
-                return [body]
+            target = max_chat.mini_app_link(BOT_TOKEN)
             start_response("302 Found", [("Location", target), ("Cache-Control", "no-store")])
             return [b""]
 
@@ -456,14 +443,16 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--register-max-webhook"]:
         if not (public_url and BOT_TOKEN):
             raise SystemExit("Задайте MAX_BOT_TOKEN и MAX_APP_URL или DOMAIN.")
-        max_chat.register_webhook(public_url, BOT_TOKEN, webhook_secret())
-        raise SystemExit
+        registered = max_chat.register_webhook(public_url, BOT_TOKEN, webhook_secret())
+        raise SystemExit(0 if registered else 1)
     configured_port = os.environ.get("PORT")
     host = "0.0.0.0" if configured_port else "127.0.0.1"
     with make_server(host, int(configured_port or "8000"), application) as server:
         print(f"http://{host}:{server.server_port}", flush=True)
         if public_url and BOT_TOKEN:
             Thread(target=max_chat.register_webhook, args=(public_url, BOT_TOKEN, webhook_secret()), daemon=True).start()
-        elif BOT_TOKEN:
+        elif not BOT_TOKEN:
+            print("MAX: для приветствия задайте токен бота в MAX_BOT_TOKEN.", flush=True)
+        else:
             print("MAX: для приветствия задайте HTTPS-адрес приложения в MAX_APP_URL.", flush=True)
         server.serve_forever()

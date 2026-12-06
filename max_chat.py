@@ -6,10 +6,14 @@ import re
 import ssl
 import time
 from functools import lru_cache
+from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 API_HOST = "platform-api2.max.ru"
 WEBHOOK_PATH = "/api/max/webhook"
+DEFAULT_BOT_USERNAME = "se14080601_1_bot"
+# Official Russian Trusted Root CA. Trust it only for this MAX API connection.
+MAX_ROOT_CA = Path(__file__).with_name("certs") / "russian_trusted_root_ca.pem"
 WELCOME = (
     "Привет! Это «Клёв Урала» 🎣\n\n"
     "Здесь рыбаки делятся свежими отметками с озёр Челябинской области. "
@@ -24,6 +28,9 @@ class MaxApiError(Exception):
     def __init__(self, message, status=None):
         super().__init__(message)
         self.status = status
+
+
+MAX_API_ERRORS = (MaxApiError, OSError, ValueError, http.client.HTTPException)
 
 
 def app_url():
@@ -42,6 +49,7 @@ def app_url():
 
 def max_request(bot_token, method, path, payload=None):
     context = ssl.create_default_context()
+    context.load_verify_locations(cafile=MAX_ROOT_CA)
     ca_file = os.environ.get("MAX_CA_CERT_FILE")
     if ca_file:
         context.load_verify_locations(cafile=ca_file)
@@ -74,10 +82,13 @@ def register_webhook(app_url_value, bot_token, secret):
                 "secret": secret,
             })
             print("MAX: вебхук приветствия подключён.", flush=True)
-            return
-        except (MaxApiError, OSError, ValueError, http.client.HTTPException) as exc:
+            return True
+        except MAX_API_ERRORS as exc:
             detail = str(exc) if isinstance(exc, MaxApiError) else type(exc).__name__
             print(f"MAX: не удалось подключить вебхук ({detail}).", flush=True)
+            if isinstance(exc, MaxApiError) and exc.status in (401, 403):
+                break
+    return False
 
 
 @lru_cache(maxsize=1)
@@ -88,12 +99,14 @@ def bot_profile(bot_token):
 def mini_app_link(bot_token):
     username = os.environ.get("MAX_BOT_USERNAME", "").strip()
     if not username and bot_token:
-        username = bot_profile(bot_token).get("username")
-    if isinstance(username, str):
-        username = username.removeprefix("@")
-        if re.fullmatch(r"[A-Za-z0-9_]{1,64}", username):
-            return f"https://max.ru/{username}?startapp"
-    return None
+        try:
+            username = bot_profile(bot_token).get("username")
+        except MAX_API_ERRORS:
+            pass
+    username = username.removeprefix("@") if isinstance(username, str) else ""
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", username):
+        username = DEFAULT_BOT_USERNAME
+    return f"https://max.ru/{username}?startapp"
 
 
 def welcome_event(update):
@@ -133,7 +146,7 @@ def send_welcome(bot_token, user_id):
         identifier = bot_profile(bot_token).get("user_id")
         if type(identifier) is not int or identifier <= 0:
             raise MaxApiError("MAX не вернул ID бота.")
-    except (MaxApiError, OSError, ValueError, http.client.HTTPException):
+    except MAX_API_ERRORS:
         identifier = None
     if identifier is not None:
         keyboard = {"type": "inline_keyboard", "payload": {"buttons": [[{
@@ -145,9 +158,6 @@ def send_welcome(bot_token, user_id):
         except MaxApiError as exc:
             if exc.status not in (400, 404, 422):
                 raise
-    try:
-        link = mini_app_link(bot_token)
-    except (MaxApiError, OSError, ValueError, http.client.HTTPException):
-        link = None
-    message = WELCOME.replace("«Открыть карту»", "синюю кнопку запуска в чате")
-    max_request(bot_token, "POST", path, {"text": message + (f"\n\n{link}" if link else "")})
+    message = WELCOME.replace("«Открыть карту»", "ссылку на карту ниже")
+    link = mini_app_link(bot_token)
+    max_request(bot_token, "POST", path, {"text": f"{message}\n\n{link}"})
