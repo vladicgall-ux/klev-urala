@@ -2,7 +2,7 @@
 <html lang="ru" data-demo="false">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#122a31">
 <title>Клёв Урала · Карта рыбалки</title>
 <link rel="icon" type="image/png" sizes="192x192" href="/assets/klev-urala-icon.png">
@@ -13,6 +13,7 @@
 <style>
 :root{color-scheme:light;--ink:#172e31;--muted:#526963;--pale:#f4f4eb;--paper:#fcfcf7;--line:#dce1d7;--green:#224d43;--gold:#ffcf77;--live:#29816b;--quiet:#ae582f;font:16px/1.45 system-ui,-apple-system,sans-serif}
 *{box-sizing:border-box}
+html,.search-results,.items,.thread-log{touch-action:pan-x pan-y}
 body{margin:0;background:var(--pale);color:var(--ink)}
 button,input,textarea{font:inherit}
 button{cursor:pointer;color:inherit}
@@ -216,6 +217,14 @@ fieldset legend{font-weight:700;font-size:.9rem}
 <div id="toast" role="status" hidden></div>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
+  // Safari gesture events are separate from the touch events Leaflet uses.
+  const preventPageZoom = (event) => event.preventDefault();
+  document.addEventListener('gesturestart', preventPageZoom, {passive:false});
+  document.addEventListener('gesturechange', preventPageZoom, {passive:false});
+  document.addEventListener('wheel', (event) => {
+    if (event.ctrlKey) preventPageZoom(event);
+  }, {passive:false});
+
   const demo = document.documentElement.dataset.demo === 'true';
   const $ = (id) => document.getElementById(id);
   const statuses = {biting:'Клюёт', quiet:'Не клюёт'};
