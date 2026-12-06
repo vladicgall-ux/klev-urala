@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="ru" data-demo="false">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#122a31">
+<title>Клёв Урала · Карта рыбалки</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIINfQ3ynR2uTn0wF7zYyeWb6hRSw+ylCSk=" crossorigin>
+<script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin></script>
+<script async src="https://st.max.ru/js/max-web-app.js"></script>
+<style>
+:root{color-scheme:light;--ink:#172e31;--muted:#526963;--pale:#f4f4eb;--paper:#fcfcf7;--line:#dce1d7;--green:#224d43;--gold:#ffcf77;--live:#29816b;--quiet:#ae582f;font:16px/1.45 system-ui,-apple-system,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--pale);color:var(--ink)}
+button,input,textarea{font:inherit}
+button{cursor:pointer;color:inherit}
+button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #34786c;outline-offset:3px}
+button:disabled{opacity:.55;cursor:wait}
+header{background:#122a31;color:#f8f8ed;border-bottom:1px solid #315054}
+.top,main{max-width:1450px;margin:auto;padding-inline:clamp(16px,4vw,60px)}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:72px}
+.brand{font-size:clamp(18px,3vw,23px);font-weight:850;letter-spacing:-.04em;display:flex;gap:10px;align-items:center}
+.brand b{color:#122a31;background:var(--gold);border-radius:50%;width:32px;height:32px;display:grid;place-items:center}
+.account{font-size:.82rem;color:#d1e4dc}
+main{padding-bottom:32px}
+.intro{display:flex;justify-content:space-between;align-items:end;gap:18px;padding:31px 0 23px}
+.intro p{margin:8px 0 0;color:var(--muted)}
+.region{color:var(--green);font-size:.78rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(32px,5vw,57px);font-weight:850;line-height:1.04;letter-spacing:-.065em;margin-top:8px}
+h2{font-size:1.15rem;letter-spacing:-.03em}
+h3{font-size:.97rem}
+.primary,.soft{border:0;border-radius:12px;font-weight:750;padding:12px 16px}
+.primary{color:#13312b;background:var(--gold);white-space:nowrap}
+.primary:hover{background:#ffc357}
+.soft{background:#e8eee6;color:#214139}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,335px);gap:16px;align-items:start}
+.map-card,.feed{background:var(--paper);border:1px solid var(--line);border-radius:18px;overflow:hidden}
+.map-card{position:relative}
+.map-toolbar{display:flex;gap:8px;align-items:center;padding:11px 12px;position:relative;z-index:500}
+.map-toolbar button{min-width:42px}
+.search{width:100%;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:white;color:var(--ink)}
+.search-results{position:absolute;top:61px;left:12px;right:61px;border:1px solid var(--line);background:var(--paper);border-radius:12px;padding:4px;box-shadow:0 12px 30px #152d3333;max-height:240px;overflow:auto}
+.search-results button{display:block;width:100%;text-align:left;background:none;border:0;border-radius:8px;padding:10px 12px}
+.search-results button:hover{background:var(--pale)}
+#map{height:clamp(430px,65vh,760px);background:#dce9e7;isolation:isolate;z-index:0}
+#map:empty{display:grid;place-items:center}
+.map-help{position:absolute;left:12px;top:74px;right:12px;z-index:400;background:#fafbf5;border-radius:10px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:9px;box-shadow:0 5px 25px #223a3350;font-size:.88rem}
+.map-help button{padding:6px 9px}
+[hidden]{display:none!important}
+.map-message{padding:10px 14px;background:#fff2d6;color:#614512;font-size:.84rem}
+.feed{padding:16px}
+.feed-title{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.count{background:#e9eee7;color:#335a4f;border-radius:99px;padding:3px 9px;font-size:.78rem;font-weight:750}
+.filters{display:flex;gap:5px;margin-bottom:12px}
+.filters button{border:1px solid var(--line);border-radius:99px;background:white;font-size:.79rem;padding:6px 9px;font-weight:650}
+.filters button[aria-pressed=true]{background:var(--green);color:white;border-color:var(--green)}
+.items{display:grid;gap:8px;max-height:52vh;overflow:auto}
+.item{border:1px solid var(--line);background:white;text-align:left;width:100%;padding:11px;border-radius:12px}
+.item:hover{border-color:var(--green)}
+.item-top{display:flex;justify-content:space-between;align-items:center;gap:7px;margin-bottom:5px}
+.item p,.empty{color:var(--muted);font-size:.87rem;overflow-wrap:anywhere;white-space:pre-wrap}
+.item time{color:var(--muted);font-size:.75rem;white-space:nowrap}
+.status{font-size:.74rem;font-weight:850}
+.status.biting{color:#17624f}.status.quiet{color:#903c18}
+.legend{display:flex;gap:15px;flex-wrap:wrap;padding:9px 13px;color:var(--muted);font-size:.79rem}
+.legend i{display:inline-block;width:9px;height:9px;background:var(--live);border-radius:50%;margin-right:5px}.legend .q{background:var(--quiet)}
+.pin{display:grid;place-items:center;background:var(--live);color:white;border:2px solid white;box-shadow:0 2px 6px #163c37aa;border-radius:50%;font-weight:800}
+.pin.quiet{background:var(--quiet)}
+.popup h3{margin-top:5px}.popup p{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere}.popup small{color:#45635a}
+dialog{width:min(440px,calc(100% - 24px));max-height:calc(100% - 24px);border:1px solid var(--line);border-radius:19px;padding:20px;background:var(--paper);color:var(--ink)}
+dialog::backdrop{background:#0b2426a8}
+dialog h2{margin-bottom:13px;font-size:1.4rem}
+form{display:grid;gap:12px}
+form>label{display:grid;gap:4px;font-weight:700;font-size:.9rem}
+form input[type=text],textarea{border:1px solid #b8c5bc;border-radius:8px;padding:8px;width:100%;color:var(--ink);background:white}
+fieldset{border:1px solid var(--line);border-radius:8px;padding:8px 10px;display:flex;gap:15px}
+fieldset legend{font-weight:700;font-size:.9rem}
+.actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.notice{color:var(--muted);font-size:.84rem}
+.error{color:#873619;font-size:.88rem}
+#toast{position:fixed;bottom:calc(14px + env(safe-area-inset-bottom));right:16px;z-index:600;background:#173a36;color:white;border:1px solid #4d7568;padding:11px 14px;border-radius:10px;max-width:calc(100% - 32px);font-size:.9rem}
+@media(max-width:760px){.layout{grid-template-columns:1fr}.intro{align-items:flex-start;flex-direction:column;gap:12px;padding:23px 0 15px}.top{min-height:55px}.items{max-height:none}#map{height:52svh;min-height:330px}.feed{padding:13px}}
+</style>
+</head>
+<body>
+<header><div class="top"><div class="brand"><b aria-hidden="true">≈</b> Клёв Урала</div><div class="account" id="account">Гость</div></div></header>
+<main>
+<section class="intro">
+  <div><div class="region">Челябинская область</div><h1>Где клюёт?</h1><p>Свежие отметки рыбаков на озёрах. Каждая видна 5 часов.</p></div>
+  <button class="primary" id="add" type="button">＋ Поставить метку</button>
+</section>
+<div class="layout">
+  <section class="map-card" aria-label="Карта озёр Челябинской области">
+    <div class="map-toolbar">
+      <input id="search" class="search" type="search" placeholder="Найти озеро" aria-label="Найти озеро" autocomplete="off">
+      <button id="reset" class="soft" type="button" aria-label="Обзор области" title="Обзор области">◎</button>
+      <div id="results" class="search-results" hidden></div>
+    </div>
+    <div id="selection" class="map-help" hidden><span>Нажмите на место рыбалки на карте.</span><button class="soft" id="cancel-point" type="button">Отмена</button></div>
+    <div id="map"><p id="map-load" class="notice">Загрузка карты…</p></div>
+    <div id="map-message" class="map-message" hidden></div>
+    <div class="legend"><span><i></i>Клюёт</span><span><i class="q"></i>Не клюёт</span></div>
+  </section>
+  <section class="feed" aria-label="Лента меток">
+    <div class="feed-title"><h2>Свежие метки</h2><span class="count" id="count">0</span></div>
+    <div id="filters" class="filters" aria-label="Фильтр по клёву">
+      <button type="button" data-filter="all" aria-pressed="true">Все</button>
+      <button type="button" data-filter="biting" aria-pressed="false">Клюёт</button>
+      <button type="button" data-filter="quiet" aria-pressed="false">Не клюёт</button>
+    </div>
+    <div class="items" id="items"><p class="empty">Загрузка меток…</p></div>
+  </section>
+</div>
+</main>
+<dialog id="report" aria-labelledby="report-title">
+  <form id="report-form">
+    <h2 id="report-title">Новая метка</h2>
+    <label>Озеро<input name="lake" type="text" maxlength="60" required placeholder="Например, Уелги"></label>
+    <fieldset><legend>Как клёв?</legend>
+      <label><input name="status" type="radio" value="biting" required> Клюёт</label>
+      <label><input name="status" type="radio" value="quiet" required> Не клюёт</label>
+    </fieldset>
+    <label>Комментарий <textarea name="note" rows="3" maxlength="280" placeholder="Что ловится, на что и на какой глубине"></textarea></label>
+    <p class="notice">Метка исчезнет с карты через 5 часов.</p>
+    <p class="error" id="form-error" role="alert" hidden></p>
+    <div class="actions"><button class="soft" id="cancel-form" type="button">Отмена</button><button class="primary" id="publish" type="submit">Опубликовать</button></div>
+  </form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const demo = document.documentElement.dataset.demo === 'true';
+  const $ = (id) => document.getElementById(id);
+  const statuses = {biting:'Клюёт', quiet:'Не клюёт'};
+  const lakes = [
+    {name:'Уелги', lat:55.79052, lon:61.611172},
+    {name:'Увильды', lat:55.524, lon:60.509},
+    {name:'Тургояк', lat:55.158, lon:60.061},
+    {name:'Аргази', lat:55.361, lon:60.462},
+    {name:'Чебаркуль', lat:54.974, lon:60.346},
+    {name:'Сугояк', lat:55.4, lon:61.704},
+    {name:'Большой Кременкуль', lat:55.167, lon:61.12}
+  ];
+  const form = $('report-form');
+  const dialog = $('report');
+  const search = $('search');
+  const bounds = [[51.9,57.1],[56.4,63.6]];
+  const demoKey = 'uelgi-bites-v1';
+  let map, layer, point, currentLake, token, activeTimer, toastTimer;
+  let markers = [], filter = 'all', clockOffset = 0, picking = false;
+  let mapPins = new Map(), visualKey = '', refreshPending = false;
+  let localDemo = readDemo();
+  const now = () => Math.floor(Date.now()/1000 + clockOffset);
+
+  function readDemo() {
+    if (!demo) return [];
+    try {
+      const entries = JSON.parse(localStorage.getItem(demoKey));
+      if (Array.isArray(entries)) return entries;
+    } catch {}
+    const t = Math.floor(Date.now()/1000);
+    return [
+      {id:'sample1',lake:'Уелги',lat:55.791,lon:61.60,status:'biting',note:'Пример: карась на мотыля, поклёвки редкие.',expires:t+14400},
+      {id:'sample2',lake:'Увильды',lat:55.527,lon:60.50,status:'quiet',note:'Пример: пока тихо, пробовали на глубине.',expires:t+7300},
+      {id:'sample3',lake:'Тургояк',lat:55.16,lon:60.07,status:'biting',note:'Пример: окунь на небольшую мормышку.',expires:t+10600}
+    ];
+  }
+  function saveDemo() {
+    try { localStorage.setItem(demoKey, JSON.stringify(localDemo)); } catch {}
+  }
+  function node(tag, label, cls) {
+    const el = document.createElement(tag);
+    if (label) el.textContent = label;
+    if (cls) el.className = cls;
+    return el;
+  }
+  async function api(path, payload) {
+    const headers = {};
+    if (payload) headers['Content-Type'] = 'application/json';
+    if (token) headers.Authorization = 'Bearer ' + token;
+    const response = await fetch('/api/' + path,{
+      method: payload ? 'POST' : 'GET', headers,
+      body:payload ? JSON.stringify(payload) : undefined
+    });
+    let data;
+    try { data = await response.json(); } catch { throw Error('Сервис временно недоступен.'); }
+    if (!response.ok) throw Error(data.error);
+    return data;
+  }
+  function showToast(message) {
+    clearTimeout(toastTimer);
+    $('toast').textContent = message;
+    $('toast').hidden = false;
+    toastTimer = setTimeout(() => { $('toast').hidden = true; },6000);
+  }
+  function timeLeft(expires) {
+    const minutes = Math.max(1,Math.ceil((expires-now())/60));
+    return minutes < 60 ? minutes + ' мин' : Math.floor(minutes/60) + ' ч ' + minutes%60 + ' мин';
+  }
+  function popupData(m) {
+    const pane = node('div',null,'popup');
+    pane.append(node('span',statuses[m.status],'status '+m.status),node('h3',m.lake));
+    if (m.note) pane.append(node('p',m.note));
+    pane.append(node('small','Исчезнет через '+timeLeft(m.expires)));
+    return pane;
+  }
+  function render() {
+    clearTimeout(activeTimer);
+    const active = markers.filter(m => m.expires > now());
+    const visible = active.filter(m => filter === 'all' || m.status === filter);
+    $('count').textContent = visible.length;
+    const list = $('items');
+    list.replaceChildren();
+    if (!visible.length) {
+      list.append(node('p',active.length ? 'Метки с таким статусом пока отсутствуют.' :
+        'Пока нет свежих меток. Расскажите, как клюёт на вашем озере.', 'empty'));
+    }
+    for (const m of visible) {
+      const button = node('button', null, 'item');
+      button.type = 'button';
+      const top = node('span', null, 'item-top');
+      const expiry = node('time','ещё '+timeLeft(m.expires));
+      expiry.dateTime = new Date(m.expires * 1000).toISOString();
+      top.append(node('span',statuses[m.status],'status '+m.status),expiry);
+      button.append(top,node('h3',m.lake));
+      if (m.note) button.append(node('p',m.note));
+      button.onclick = () => {
+        if (!map) return;
+        map.setView([m.lat,m.lon],12);
+        mapPins.get(m.id)?.openPopup();
+      };
+      list.append(button);
+    }
+    const key = visible.map(m=>m.id+':'+m.expires).join(',');
+    if (layer && key !== visualKey) {
+      visualKey = key;
+      layer.clearLayers();
+      mapPins = new Map();
+      for (const m of visible) {
+        const icon = L.divIcon({className:'pin '+m.status,html:m.status==='biting'?'＋':'−',iconSize:[29,29]});
+        const pin = L.marker([m.lat,m.lon],{icon,title:m.lake,riseOnHover:true}).addTo(layer);
+        pin.bindPopup(() => popupData(m));
+        pin.on('click', () => {
+          if (picking) {
+            pin.closePopup();
+            selectPoint(pin.getLatLng());
+          }
+        });
+        mapPins.set(m.id,pin);
+      }
+    }
+    const untilNext = Math.min(60,...active.map(m=>m.expires-now()));
+    activeTimer = setTimeout(render,Math.max(1,untilNext)*1000);
+  }
+  async function refresh() {
+    if (refreshPending) return;
+    if (demo) {
+      markers = localDemo.filter(m => m.expires > now()).sort((a,b)=>b.expires-a.expires);
+      localDemo = markers;
+      saveDemo();
+      render();
+      return;
+    }
+    refreshPending = true;
+    try {
+      const data = await api('markers');
+      clockOffset = data.now - Date.now()/1000;
+      markers = data.markers;
+      render();
+    } catch {
+      if (!markers.length) $('items').replaceChildren(node('p','Не удалось загрузить метки. Повторим автоматически.','empty'));
+    } finally { refreshPending = false; }
+  }
+  function zoomLake(lake) {
+    currentLake = lake;
+    map?.setView([lake.lat,lake.lon],12);
+    $('results').hidden = true;
+    search.value = lake.name;
+  }
+  function showLakes() {
+    const q = search.value.toLowerCase().trim();
+    const seen = new Set(lakes.map(l=>l.name.toLowerCase()));
+    const local = lakes.concat(markers.filter(m => m.expires > now()).filter(m => {
+      const name = m.lake.toLowerCase();
+      if (seen.has(name)) return false;
+      seen.add(name);
+      return true;
+    }).map(m => ({name:m.lake,lat:m.lat,lon:m.lon})));
+    const choices = local.filter(lake=>lake.name.toLowerCase().includes(q));
+    $('results').replaceChildren();
+    if (!choices.length) $('results').append(node('p','Озеро пока отсутствует в списке. Найдите его на карте.','notice'));
+    for (const lake of choices) {
+      const button = node('button',lake.name);
+      button.type = 'button';
+      button.onclick = () => zoomLake(lake);
+      $('results').append(button);
+    }
+    $('results').hidden = false;
+  }
+  function stopPicking() {
+    picking = false;
+    $('selection').hidden = true;
+    if (map) map.getContainer().style.cursor = '';
+  }
+  function selectPoint(latlng) {
+    point = latlng;
+    stopPicking();
+    form.reset();
+    $('form-error').hidden = true;
+    if (currentLake && map.distance(point,[currentLake.lat,currentLake.lon]) < 10000) {
+      form.elements.lake.value = currentLake.name;
+    }
+    dialog.showModal();
+  }
+  function initMap() {
+    if (!window.L) {
+      $('map-load').textContent = 'Карта не загрузилась. Проверьте подключение и обновите страницу.';
+      return;
+    }
+    $('map-load').remove();
+    map = L.map('map',{maxBounds:bounds,maxBoundsViscosity:.85,minZoom:6}).fitBounds(bounds);
+    const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
+      maxZoom:19, attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+    }).addTo(map);
+    let tileErrors = 0;
+    tiles.on('tileerror', () => {
+      if (++tileErrors >= 3) {
+        $('map-message').textContent = 'Часть карты недоступна. Попробуйте изменить масштаб или обновить страницу.';
+        $('map-message').hidden = false;
+      }
+    });
+    tiles.on('tileload', () => { tileErrors = 0; $('map-message').hidden = true; });
+    layer = L.layerGroup().addTo(map);
+    map.on('click', (event) => { if (picking) selectPoint(event.latlng); });
+  }
+  async function signIn() {
+    if (demo) { $('account').textContent = 'Демо · данные на устройстве'; return; }
+    const params = new URLSearchParams(location.hash.slice(1));
+    const launch = params.getAll('WebAppData');
+    if (launch.length > 1) return;
+    const data = window.WebApp?.initData || launch[0];
+    if (!data) return;
+    $('account').textContent = 'Проверяем вход…';
+    try {
+      token = (await api('auth',{initData:data})).token;
+      $('account').textContent = 'Вход через MAX';
+    } catch (error) {
+      $('account').textContent = 'Гость';
+      showToast(error.message);
+    }
+  }
+
+  initMap();
+  refresh();
+  signIn();
+  if (!demo) setInterval(refresh,20000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  $('filters').onclick = (event) => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    filter = button.dataset.filter;
+    for (const item of $('filters').children) item.setAttribute('aria-pressed',String(item===button));
+    render();
+  };
+  search.oninput = showLakes;
+  search.onfocus = showLakes;
+  search.onkeydown = (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); $('results').querySelector('button')?.click(); }
+    if (event.key === 'Escape') $('results').hidden = true;
+  };
+  document.addEventListener('click', event => { if (!event.target.closest('.map-toolbar')) $('results').hidden = true; });
+  $('reset').onclick = () => { currentLake = undefined; search.value=''; $('results').hidden=true; map?.fitBounds(bounds); };
+  $('add').onclick = () => {
+    if (!demo && !token) { showToast('Чтобы поставить метку, откройте приложение через бота MAX.'); return; }
+    if (!map) { showToast('Дождитесь загрузки карты.'); return; }
+    picking = true;
+    $('selection').hidden = false;
+    map.getContainer().style.cursor = 'crosshair';
+    $('map').scrollIntoView({block:'nearest'});
+  };
+  $('cancel-point').onclick = stopPicking;
+  $('cancel-form').onclick = () => dialog.close();
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const report = {lake:data.get('lake').trim(),status:data.get('status'),note:data.get('note').trim(),lat:point.lat,lon:point.lng};
+    const errorEl = $('form-error');
+    errorEl.hidden=true;
+    $('publish').disabled=true;
+    try {
+      if (!report.lake) throw Error('Введите название озера.');
+      if (demo) {
+        localDemo.push({...report,id:String(Date.now()),expires:now()+18000});
+        saveDemo();
+      } else {
+        const created = await api('markers',report);
+        markers.unshift({...report,...created});
+        render();
+      }
+      dialog.close();
+      showToast(demo ? 'Демо-метка добавлена на этом устройстве.' : 'Метка опубликована на 5 часов.');
+      refresh();
+    } catch(error) {
+      errorEl.textContent=error.message;
+      errorEl.hidden=false;
+    } finally { $('publish').disabled=false; }
+  };
+});
+</script>
+</body>
+</html>
