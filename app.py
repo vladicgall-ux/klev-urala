@@ -1,5 +1,7 @@
 """WSGI application for the fishing map. Only Python's standard library is needed."""
 from contextlib import closing
+from functools import lru_cache
+import gzip
 import hashlib
 import hmac
 import json
@@ -20,6 +22,7 @@ LIFETIME = 5 * 3600
 SESSION_LIFETIME = 12 * 3600
 ONLINE_WINDOW = 60
 STATUS = {"biting", "quiet"}
+MAP_FILE = ROOT / "map" / "chelyabinsk.json.gz"
 
 
 class ApiError(Exception):
@@ -120,18 +123,51 @@ def request_json(environ):
         raise ApiError("400 Bad Request", "Некорректный запрос.") from None
 
 
+@lru_cache(maxsize=1)
+def map_data():
+    return json.loads(gzip.decompress(MAP_FILE.read_bytes()))
+
+
+def inside_ring(lon, lat, ring):
+    inside = False
+    for (x1, y1), (x2, y2) in zip(ring, ring[1:]):
+        if (y1 > lat) != (y2 > lat):
+            crossing = x1 + (lat - y1) * (x2 - x1) / (y2 - y1)
+            if lon < crossing:
+                inside = not inside
+    return inside
+
+
+def inside_polygons(lon, lat, polygons):
+    return any(inside_ring(lon, lat, outer) and not any(
+        inside_ring(lon, lat, hole) for hole in holes
+    ) for outer, *holes in polygons)
+
+
+def lake_at(lat, lon):
+    for lake in map_data()["lakes"]:
+        west, south, east, north = lake[2]
+        if west <= lon <= east and south <= lat <= north and inside_polygons(lon, lat, lake[4]):
+            return lake
+    return None
+
+
 def marker_fields(data):
     lat, lon = data.get("lat"), data.get("lon")
     lake, status, note = data.get("lake"), data.get("status"), data.get("note")
     if type(lat) not in (int, float) or type(lon) not in (int, float):
         raise ApiError("400 Bad Request", "Выберите точку на карте.")
-    if not (51.9 <= lat <= 56.4 and 57.1 <= lon <= 63.6):
-        raise ApiError("400 Bad Request", "Выберите точку в районе Челябинской области.")
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ApiError("400 Bad Request", "Проверьте координаты.")
     if (not isinstance(lake, str) or not 1 <= len(lake.strip()) <= 60
             or not isinstance(status, str) or status not in STATUS
             or not isinstance(note, str) or len(note.strip()) > 280):
         raise ApiError("400 Bad Request", "Проверьте название озера, статус и комментарий.")
-    return round(lat, 6), round(lon, 6), lake.strip(), status, note.strip()
+    lat, lon = round(lat, 6), round(lon, 6)
+    water = lake_at(lat, lon)
+    if water is None:
+        raise ApiError("400 Bad Request", "Метки можно ставить только внутри озёр на карте Челябинской области.")
+    return lat, lon, water[1] or lake.strip(), status, note.strip()
 
 
 def json_result(start_response, status, value):
@@ -156,6 +192,16 @@ def application(environ, start_response):
             ("X-Content-Type-Options", "nosniff"),
             ("Referrer-Policy", "strict-origin-when-cross-origin"),
         ])
+        return [body]
+    if path == "/map/chelyabinsk.json" and method == "GET":
+        body = MAP_FILE.read_bytes()
+        headers = [("Content-Type", "application/json"), ("Cache-Control", "public, max-age=3600"),
+                   ("Vary", "Accept-Encoding"), ("X-Content-Type-Options", "nosniff")]
+        if "gzip" in environ.get("HTTP_ACCEPT_ENCODING", ""):
+            headers.append(("Content-Encoding", "gzip"))
+        else:
+            body = gzip.decompress(body)
+        start_response("200 OK", headers + [("Content-Length", str(len(body)))])
         return [body]
 
     try:
@@ -206,7 +252,10 @@ def application(environ, start_response):
                         "WHERE expires > ? ORDER BY expires DESC, id DESC",
                         (now,),
                     ).fetchall()
-                    result = {"markers": [dict(row) for row in rows], "now": now}
+                    result = {
+                        "markers": [dict(row) for row in rows if lake_at(row["lat"], row["lon"])],
+                        "now": now,
+                    }
                 else:
                     author = session_author(conn, environ, now)
                     fields = marker_fields(request_json(environ))

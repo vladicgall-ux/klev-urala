@@ -45,7 +45,7 @@ h3{font-size:.97rem}
 .search-results{position:absolute;top:61px;left:12px;right:61px;border:1px solid var(--line);background:var(--paper);border-radius:12px;padding:4px;box-shadow:0 12px 30px #152d3333;max-height:240px;overflow:auto}
 .search-results button{display:block;width:100%;text-align:left;background:none;border:0;border-radius:8px;padding:10px 12px}
 .search-results button:hover{background:var(--pale)}
-#map{height:clamp(430px,65vh,760px);background:#dce9e7;isolation:isolate;z-index:0}
+#map{height:clamp(430px,65vh,760px);background:#f4f4eb;isolation:isolate;z-index:0}
 #map:empty{display:grid;place-items:center}
 .map-help{position:absolute;left:12px;top:74px;right:12px;z-index:400;background:#fafbf5;border-radius:10px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:9px;box-shadow:0 5px 25px #223a3350;font-size:.88rem}
 .map-help button{padding:6px 9px}
@@ -71,6 +71,8 @@ h3{font-size:.97rem}
 .pin{display:grid;place-items:center;background:var(--live);color:white;border:2px solid white;box-shadow:0 2px 6px #163c37aa;border-radius:50%;font-weight:800}
 .pin.quiet{background:var(--quiet)}
 .pin.draft{background:#ffcf77;color:#173a36;cursor:grab}
+.pin.draft.invalid{background:#fff0df;color:#963c22;border-color:#bc573b}
+.legend .water{background:#59a9d0}
 .popup h3{margin-top:5px}.popup p{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere}.popup small{color:#45635a}
 dialog{width:min(440px,calc(100% - 24px));max-height:calc(100% - 24px);border:1px solid var(--line);border-radius:19px;padding:20px;background:var(--paper);color:var(--ink)}
 dialog::backdrop{background:#0b2426a8}
@@ -117,7 +119,7 @@ fieldset legend{font-weight:700;font-size:.9rem}
     </div>
     <div id="map"><p id="map-load" class="notice">Загрузка карты…</p></div>
     <div id="map-message" class="map-message" hidden></div>
-    <div class="legend"><span><i></i>Клюёт</span><span><i class="q"></i>Не клюёт</span></div>
+    <div class="legend"><span><i class="water"></i>Озёра</span><span><i></i>Клюёт</span><span><i class="q"></i>Не клюёт</span></div>
   </section>
   <section class="feed" aria-label="Лента меток">
     <div class="feed-title"><h2>Свежие метки</h2><span class="count" id="count">0</span></div>
@@ -162,21 +164,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const demo = document.documentElement.dataset.demo === 'true';
   const $ = (id) => document.getElementById(id);
   const statuses = {biting:'Клюёт', quiet:'Не клюёт'};
-  const lakes = [
-    {name:'Уелги', lat:55.79052, lon:61.611172},
-    {name:'Увильды', lat:55.524, lon:60.509},
-    {name:'Тургояк', lat:55.158, lon:60.061},
-    {name:'Аргази', lat:55.361, lon:60.462},
-    {name:'Чебаркуль', lat:54.974, lon:60.346},
-    {name:'Сугояк', lat:55.4, lon:61.704},
-    {name:'Большой Кременкуль', lat:55.167, lon:61.12}
-  ];
   const form = $('report-form');
   const dialog = $('report');
   const search = $('search');
-  const bounds = [[51.9,57.1],[56.4,63.6]];
   const demoKey = 'uelgi-bites-v1';
-  let map, layer, point, draft, currentLake, token, activeTimer, toastTimer;
+  let map, layer, bounds, mapLakes = [], point, draft, token, activeTimer, toastTimer;
   let selectionVersion = 0, adminPending = false;
   let markers = [], filter = 'all', clockOffset = 0, picking = false;
   let mapPins = new Map(), visualKey = '', refreshPending = false;
@@ -304,21 +296,16 @@ document.addEventListener('DOMContentLoaded', () => {
     } finally { refreshPending = false; }
   }
   function zoomLake(lake) {
-    currentLake = lake;
     map?.setView([lake.lat,lake.lon],12);
     $('results').hidden = true;
     search.value = lake.name;
   }
   function showLakes() {
-    const q = search.value.toLowerCase().trim();
-    const seen = new Set(lakes.map(l=>l.name.toLowerCase()));
-    const local = lakes.concat(markers.filter(m => m.expires > now()).filter(m => {
-      const name = m.lake.toLowerCase();
-      if (seen.has(name)) return false;
-      seen.add(name);
-      return true;
-    }).map(m => ({name:m.lake,lat:m.lat,lon:m.lon})));
-    const choices = local.filter(lake=>lake.name.toLowerCase().includes(q));
+    const normalize = value => value.toLocaleLowerCase('ru').replace(/ё/g,'е').trim();
+    const q = normalize(search.value);
+    const choices = mapLakes.filter(lake => lake.name && normalize(lake.name).includes(q))
+      .sort((a,b) => normalize(b.name).startsWith(q) - normalize(a.name).startsWith(q) ||
+        a.name.localeCompare(b.name,'ru')).slice(0,12);
     $('results').replaceChildren();
     if (!choices.length) $('results').append(node('p','Озеро пока отсутствует в списке. Найдите его на карте.','notice'));
     for (const lake of choices) {
@@ -341,7 +328,26 @@ document.addEventListener('DOMContentLoaded', () => {
     return lat.toFixed(6) + ', ' + lon.toFixed(6);
   }
   function withinMap({lat, lng}) {
-    return L.latLngBounds(bounds).contains([lat, lng]);
+    return bounds.contains([lat, lng]);
+  }
+  function insideRing(lon, lat, ring) {
+    let result = false;
+    for (let i=1;i<ring.length;i++) {
+      const [x1,y1]=ring[i-1];
+      const [x2,y2]=ring[i];
+      if ((y1>lat)!==(y2>lat) && lon<x1+(lat-y1)*(x2-x1)/(y2-y1)) result=!result;
+    }
+    return result;
+  }
+  function lakeAt(latlng) {
+    const lat = Number(latlng.lat.toFixed(6));
+    const lon = Number(latlng.lng.toFixed(6));
+    return mapLakes.find(lake => {
+      const [west,south,east,north]=lake.bounds;
+      return west<=lon && lon<=east && south<=lat && lat<=north &&
+        lake.polygons.some(([outer,...holes])=>insideRing(lon,lat,outer) &&
+          !holes.some(hole=>insideRing(lon,lat,hole)));
+    });
   }
   function showPoint(latlng, accuracy) {
     if (!withinMap(latlng)) {
@@ -351,10 +357,17 @@ document.addEventListener('DOMContentLoaded', () => {
     point = latlng;
     const position = coordinates(point.lat,point.lng);
     const precision = Number.isFinite(accuracy) ? ' · точность ±' + Math.ceil(accuracy) + ' м' : '';
-    $('selection-message').textContent = position + precision + '. Метку можно передвинуть.';
-    $('confirm-point').disabled = false;
-    if (draft) { draft.setLatLng(point); return; }
-    const icon = L.divIcon({className:'pin draft',html:'＋',iconSize:[32,32]});
+    const lake = lakeAt(point);
+    $('selection-message').textContent = position + precision + (lake ?
+      ' · ' + (lake.name || 'Озеро') + '. Метку можно передвинуть.' :
+      '. Передвиньте метку внутрь голубого контура озера.');
+    $('confirm-point').disabled = !lake;
+    if (draft) {
+      draft.setLatLng(point);
+      draft.getElement()?.classList.toggle('invalid',!lake);
+      return;
+    }
+    const icon = L.divIcon({className:lake ? 'pin draft' : 'pin draft invalid',html:'＋',iconSize:[32,32]});
     draft = L.marker(point,{icon,draggable:true,zIndexOffset:1000,title:'Передвинуть метку'}).addTo(map);
     draft.on('dragend', () => {
       const moved = draft.getLatLng();
@@ -372,12 +385,12 @@ document.addEventListener('DOMContentLoaded', () => {
     picking = true;
     $('confirm-point').disabled = true;
     $('selection').hidden = false;
-    $('selection-message').textContent = 'Определяем ваше местоположение…';
+    $('selection-message').textContent = 'Определяем ваше местоположение. Можно сразу выбрать озеро на карте.';
     map.getContainer().style.cursor = 'crosshair';
     $('map').scrollIntoView({block:'nearest'});
     const manual = (message) => {
       if (version === selectionVersion && !point) {
-        $('selection-message').textContent = message + ' Нажмите на нужное место на карте.';
+        $('selection-message').textContent = message + ' Нажмите внутри голубого контура озера.';
       }
     };
     if (!navigator.geolocation) { manual('Устройство не передаёт геопозицию.'); return; }
@@ -390,36 +403,47 @@ document.addEventListener('DOMContentLoaded', () => {
     }, () => manual('Геопозиция недоступна.'), {enableHighAccuracy:true,maximumAge:0,timeout:10000});
   }
   function confirmPoint() {
-    if (!point) return;
+    const lake = point && lakeAt(point);
+    if (!lake) return;
     form.reset();
     $('form-error').hidden = true;
     $('report-coordinates').textContent = 'Координаты: ' + coordinates(point.lat,point.lng);
-    if (currentLake && map.distance(point,[currentLake.lat,currentLake.lon]) < 10000) {
-      form.elements.lake.value = currentLake.name;
-    }
+    form.elements.lake.value = lake.name;
+    form.elements.lake.readOnly = Boolean(lake.name);
     dialog.showModal();
   }
-  function initMap() {
+  async function initMap() {
     if (!window.L) {
       $('map-load').textContent = 'Карта не загрузилась. Проверьте подключение и обновите страницу.';
       return;
     }
+    let data;
+    try {
+      const response = await fetch('/map/chelyabinsk.json');
+      if (!response.ok) throw Error();
+      data = await response.json();
+    } catch {
+      $('map-load').textContent = 'Контуры озёр не загрузились. Обновите страницу.';
+      return;
+    }
+    const [west,south,east,north]=data.bounds;
+    bounds = L.latLngBounds([south,west],[north,east]);
+    mapLakes = data.lakes.map(([id,name,envelope,[lon,lat],polygons]) =>
+      ({id,name,lat,lon,bounds:envelope,polygons}));
     $('map-load').remove();
-    map = L.map('map',{maxBounds:bounds,maxBoundsViscosity:.85,minZoom:6}).fitBounds(bounds);
+    map = L.map('map',{maxBounds:bounds.pad(.2),maxBoundsViscosity:.95,minZoom:5,maxZoom:18,preferCanvas:true})
+      .fitBounds(bounds,{padding:[16,16]});
     map.attributionControl.setPrefix('<a href="https://leafletjs.com/">Leaflet</a>');
-    const tiles = L.tileLayer('https://tile.opentopomap.org/{z}/{x}/{y}.png',{
-      maxZoom:19, maxNativeZoom:17, attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, SRTM · <a href="https://opentopomap.org/about#verwendung">OpenTopoMap</a> (CC BY-SA)'
-    }).addTo(map);
-    let tileErrors = 0;
-    tiles.on('tileerror', () => {
-      if (++tileErrors >= 3) {
-        $('map-message').textContent = 'Часть карты недоступна. Попробуйте изменить масштаб или обновить страницу.';
-        $('map-message').hidden = false;
-      }
-    });
-    tiles.on('tileload', () => { tileErrors = 0; $('map-message').hidden = true; });
+    map.attributionControl.addAttribution('&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>');
+    const addGeometry = (polygons,style) => L.geoJSON({type:'MultiPolygon',coordinates:polygons},
+      {style,interactive:false}).addTo(map);
+    addGeometry(data.region,{color:'#6e9a87',weight:1.6,fillColor:'#d9e8d8',fillOpacity:1});
+    for (const lake of mapLakes) {
+      addGeometry(lake.polygons,{color:'#387fa5',weight:1,fillColor:'#60acd2',fillOpacity:1});
+    }
     layer = L.layerGroup().addTo(map);
     map.on('click', (event) => { if (picking) showPoint(event.latlng); });
+    render();
   }
   async function signIn() {
     if (demo) { $('account').textContent = 'Демо · данные на устройстве'; return; }
@@ -489,7 +513,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (event.key === 'Escape') $('results').hidden = true;
   };
   document.addEventListener('click', event => { if (!event.target.closest('.map-toolbar')) $('results').hidden = true; });
-  $('reset').onclick = () => { currentLake = undefined; search.value=''; $('results').hidden=true; map?.fitBounds(bounds); };
+  $('reset').onclick = () => { search.value=''; $('results').hidden=true; map?.fitBounds(bounds,{padding:[16,16]}); };
   $('add').onclick = () => {
     if (!demo && !token) { showToast('Чтобы поставить метку, откройте приложение через бота MAX.'); return; }
     if (!map) { showToast('Дождитесь загрузки карты.'); return; }
