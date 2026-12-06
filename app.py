@@ -4,15 +4,20 @@ from functools import lru_cache
 import gzip
 import hashlib
 import hmac
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import sqlite3
+import sys
+from threading import Lock, Thread
 import time
 from urllib.parse import parse_qsl, parse_qs
 from wsgiref.simple_server import make_server
+
+import max_chat
 
 ROOT = Path(__file__).resolve().parent
 DATABASE = Path(os.environ.get("FISH_DB", ROOT / "data" / "markers.sqlite3"))
@@ -23,6 +28,7 @@ SESSION_LIFETIME = 12 * 3600
 ONLINE_WINDOW = 60
 STATUS = {"biting", "quiet"}
 MAP_FILE = ROOT / "map" / "chelyabinsk.json.gz"
+WELCOME_LOCK = Lock()
 
 
 class ApiError(Exception):
@@ -64,6 +70,9 @@ def database():
         );
         CREATE INDEX IF NOT EXISTS comments_marker ON comments(marker_id, id);
         CREATE INDEX IF NOT EXISTS comments_author ON comments(author, created);
+        CREATE TABLE IF NOT EXISTS welcome_deliveries (
+            event_key TEXT PRIMARY KEY, sent_at INTEGER NOT NULL
+        );
     """)
     return conn
 
@@ -216,6 +225,31 @@ def json_result(start_response, status, value):
     return [body]
 
 
+def webhook_secret():
+    return hmac.new(BOT_TOKEN.encode(), b"klev-urala:max-webhook:v1", "sha256").hexdigest()
+
+
+def max_webhook(environ, now):
+    supplied = environ.get("HTTP_X_MAX_BOT_API_SECRET", "")
+    if not BOT_TOKEN or not hmac.compare_digest(supplied.encode(), webhook_secret().encode()):
+        raise ApiError("403 Forbidden", "Запрос вебхука отклонён.")
+    event = max_chat.welcome_event(request_json(environ))
+    if event is None:
+        return
+    user_id, event_key = event
+    with WELCOME_LOCK, closing(database()) as conn, conn:
+        if conn.execute("SELECT 1 FROM welcome_deliveries WHERE event_key = ?", (event_key,)).fetchone():
+            return
+        try:
+            max_chat.send_welcome(BOT_TOKEN, user_id)
+        except (max_chat.MaxApiError, OSError, ValueError, http.client.HTTPException) as exc:
+            detail = str(exc) if isinstance(exc, max_chat.MaxApiError) else type(exc).__name__
+            print(f"MAX: приветствие не отправлено ({detail}).", flush=True)
+            raise ApiError("503 Service Unavailable", "MAX временно недоступен.") from None
+        conn.execute("DELETE FROM welcome_deliveries WHERE sent_at < ?", (now - 86400,))
+        conn.execute("INSERT INTO welcome_deliveries VALUES (?, ?)", (event_key, now))
+
+
 def visible_marker(conn, marker_id, now):
     marker = conn.execute(
         "SELECT lat, lon, expires FROM markers WHERE id = ? AND expires > ?", (marker_id, now),
@@ -306,6 +340,10 @@ def application(environ, start_response):
 
     try:
         now = int(time.time())
+        if path == max_chat.WEBHOOK_PATH and method == "POST":
+            max_webhook(environ, now)
+            return json_result(start_response, "200 OK", {"ok": True})
+
         if path == "/api/auth" and method == "POST":
             data = request_json(environ)
             raw = data.get("initData")
@@ -392,8 +430,22 @@ def application(environ, start_response):
 
 
 if __name__ == "__main__":
+    try:
+        public_url = max_chat.app_url()
+    except ValueError as exc:
+        public_url = None
+        print(f"MAX: {exc}", flush=True)
+    if sys.argv[1:] == ["--register-max-webhook"]:
+        if not (public_url and BOT_TOKEN):
+            raise SystemExit("Задайте MAX_BOT_TOKEN и MAX_APP_URL или DOMAIN.")
+        max_chat.register_webhook(public_url, BOT_TOKEN, webhook_secret())
+        raise SystemExit
     configured_port = os.environ.get("PORT")
     host = "0.0.0.0" if configured_port else "127.0.0.1"
     with make_server(host, int(configured_port or "8000"), application) as server:
         print(f"http://{host}:{server.server_port}", flush=True)
+        if public_url and BOT_TOKEN:
+            Thread(target=max_chat.register_webhook, args=(public_url, BOT_TOKEN, webhook_secret()), daemon=True).start()
+        elif BOT_TOKEN:
+            print("MAX: для приветствия задайте HTTPS-адрес приложения в MAX_APP_URL.", flush=True)
         server.serve_forever()

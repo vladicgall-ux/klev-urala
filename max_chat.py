@@ -1,0 +1,125 @@
+"""Receive MAX chat events and send the fishing app's welcome message."""
+import http.client
+import json
+import os
+import ssl
+import time
+from functools import lru_cache
+from urllib.parse import urlencode, urlsplit
+
+API_HOST = "platform-api2.max.ru"
+WEBHOOK_PATH = "/api/max/webhook"
+WELCOME = (
+    "Привет! Это «Клёв Урала» 🎣\n\n"
+    "Здесь рыбаки делятся свежими отметками с озёр Челябинской области. "
+    "Заходи посмотреть, где клюёт, и спросить, на что берёт.\n\n"
+    "Нажми «Открыть карту». Смотреть можно сразу. "
+    "Чтобы ставить метки и писать комментарии, при первом входе нажми "
+    "«Поделиться номером» и подтверди передачу в MAX."
+)
+
+
+class MaxApiError(Exception):
+    pass
+
+
+def app_url():
+    url = os.environ.get("MAX_APP_URL", "").strip()
+    if not url:
+        domain = os.environ.get("DOMAIN", "").strip()
+        url = domain if domain.startswith("https://") else f"https://{domain}" if domain else ""
+    if not url:
+        return None
+    parts = urlsplit(url)
+    if (parts.scheme != "https" or not parts.hostname or parts.username is not None
+            or parts.query or parts.fragment or parts.path not in ("", "/")):
+        raise ValueError("MAX_APP_URL должен быть HTTPS-адресом приложения без пути.")
+    return url.rstrip("/")
+
+
+def max_request(bot_token, method, path, payload=None):
+    context = ssl.create_default_context()
+    ca_file = os.environ.get("MAX_CA_CERT_FILE")
+    if ca_file:
+        context.load_verify_locations(cafile=ca_file)
+    conn = http.client.HTTPSConnection(API_HOST, timeout=7, context=context)
+    try:
+        headers = {"Authorization": bot_token, "Accept": "application/json"}
+        body = None
+        if payload is not None:
+            body = json.dumps(payload, ensure_ascii=False).encode()
+            headers["Content-Type"] = "application/json"
+        conn.request(method, path, body=body, headers=headers)
+        response = conn.getresponse()
+        if response.status >= 300:
+            raise MaxApiError(f"MAX API HTTP {response.status}")
+        data = json.loads(response.read(256 * 1024))
+        if not isinstance(data, dict) or data.get("success") is False:
+            raise MaxApiError("MAX API отклонил запрос.")
+        return data
+    finally:
+        conn.close()
+
+
+def register_webhook(app_url_value, bot_token, secret):
+    for delay in (0, 10, 30, 60):
+        time.sleep(delay)
+        try:
+            max_request(bot_token, "POST", "/subscriptions", {
+                "url": app_url_value + WEBHOOK_PATH,
+                "update_types": ["bot_started", "message_created"],
+                "secret": secret,
+            })
+            print("MAX: вебхук приветствия подключён.", flush=True)
+            return
+        except (MaxApiError, OSError, ValueError, http.client.HTTPException) as exc:
+            detail = str(exc) if isinstance(exc, MaxApiError) else type(exc).__name__
+            print(f"MAX: не удалось подключить вебхук ({detail}).", flush=True)
+
+
+@lru_cache(maxsize=1)
+def bot_id(bot_token):
+    identifier = max_request(bot_token, "GET", "/me").get("user_id")
+    if type(identifier) is not int or identifier <= 0:
+        raise MaxApiError("MAX не вернул ID бота.")
+    return identifier
+
+
+def welcome_event(update):
+    event = update.get("update_type")
+    timestamp = update.get("timestamp")
+    if event == "bot_started":
+        user = update.get("user")
+        identifier = user.get("user_id") if isinstance(user, dict) else None
+        key = f"start:{identifier}:{timestamp}"
+    elif event == "message_created":
+        message = update.get("message")
+        if not isinstance(message, dict):
+            return None
+        sender, target, body = (message.get(k) for k in ("sender", "recipient", "body"))
+        if not all(isinstance(item, dict) for item in (sender, target, body)):
+            return None
+        if sender.get("is_bot") or target.get("chat_type") != "dialog":
+            return None
+        command = body.get("text")
+        if not isinstance(command, str) or not command.strip():
+            return None
+        if command.strip().split()[0].split("@", 1)[0].lower() != "/start":
+            return None
+        identifier = sender.get("user_id")
+        key = f"message:{body.get('mid') or str(identifier) + ':' + str(timestamp)}"
+    else:
+        return None
+    if type(identifier) is not int or identifier <= 0 or type(timestamp) is not int:
+        return None
+    return identifier, key
+
+
+def send_welcome(bot_token, user_id):
+    keyboard = {"type": "inline_keyboard", "payload": {"buttons": [[{
+        "type": "open_app", "text": "Открыть карту", "contact_id": bot_id(bot_token),
+    }]]}}
+    query = urlencode({"user_id": user_id})
+    max_request(bot_token, "POST", "/messages?" + query, {
+        "text": WELCOME, "attachments": [keyboard],
+    })

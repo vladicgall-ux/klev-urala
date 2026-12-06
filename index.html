@@ -80,6 +80,8 @@ h3{font-size:.97rem}
 .pin.quiet{background:var(--quiet)}
 .pin.draft{background:#ffcf77;color:#173a36;cursor:grab}
 .pin.draft.invalid{background:#fff0df;color:#963c22;border-color:#bc573b}
+.lake-label{pointer-events:none;white-space:nowrap;color:#153e50;font-weight:750;font-size:12px;text-shadow:0 1px 2px #f4f4eb,0 -1px 2px #f4f4eb,1px 0 2px #f4f4eb,-1px 0 2px #f4f4eb}
+.lake-label span{display:inline-block;transform:translate(-50%,7px)}
 .legend .water{background:#59a9d0}
 .popup h3{margin-top:5px}.popup p{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere}.popup small{color:#45635a}
 dialog{width:min(440px,calc(100% - 24px));max-height:calc(100% - 24px);border:1px solid var(--line);border-radius:19px;padding:20px;background:var(--paper);color:var(--ink)}
@@ -416,6 +418,24 @@ document.addEventListener('DOMContentLoaded', () => {
           !holes.some(hole=>insideRing(lon,lat,hole)));
     });
   }
+  function drawLakeLabels(labels) {
+    labels.clearLayers();
+    const zoom = map.getZoom();
+    const visible = map.getBounds().pad(.025);
+    const placed = [];
+    for (const lake of mapLakes) {
+      if ((!lake.name && zoom < 13) || !visible.contains([lake.lat,lake.lon])) continue;
+      const name = lake.name || 'Озеро без названия';
+      const p = map.latLngToContainerPoint([lake.lat,lake.lon]);
+      const half = Math.max(19,name.length * 3.8);
+      const box = [p.x-half,p.y+5,p.x+half,p.y+23];
+      if (placed.some(([x1,y1,x2,y2]) => box[0]<x2 && box[2]>x1 && box[1]<y2 && box[3]>y1)) continue;
+      placed.push(box);
+      L.marker([lake.lat,lake.lon],{interactive:false,keyboard:false,zIndexOffset:-500,
+        icon:L.divIcon({className:'lake-label',html:node('span',name),iconSize:[0,0],iconAnchor:[0,0]})})
+        .addTo(labels);
+    }
+  }
   function showPoint(latlng, accuracy) {
     if (!withinMap(latlng)) {
       $('selection-message').textContent = 'Точка вне области карты. Выберите место внутри области.';
@@ -495,8 +515,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     const [west,south,east,north]=data.bounds;
     bounds = L.latLngBounds([south,west],[north,east]);
-    mapLakes = data.lakes.map(([id,name,envelope,[lon,lat],polygons]) =>
-      ({id,name,lat,lon,bounds:envelope,polygons}));
+    mapLakes = data.lakes.map(([id,name,envelope,[lon,lat],polygons]) => {
+      const [x1,y1,x2,y2]=envelope;
+      return {id,name,lat,lon,bounds:envelope,polygons,extent:(x2-x1)*(y2-y1)};
+    }).sort((a,b)=>b.extent-a.extent);
     $('map-load').remove();
     map = L.map('map',{maxBounds:bounds.pad(.2),maxBoundsViscosity:.95,minZoom:5,maxZoom:18,preferCanvas:true})
       .fitBounds(bounds,{padding:[16,16]});
@@ -508,8 +530,17 @@ document.addEventListener('DOMContentLoaded', () => {
     for (const lake of mapLakes) {
       addGeometry(lake.polygons,{color:'#387fa5',weight:1,fillColor:'#60acd2',fillOpacity:1});
     }
+    const labels = L.layerGroup().addTo(map);
+    const refreshLabels = () => drawLakeLabels(labels);
+    map.on('moveend',refreshLabels);
+    refreshLabels();
     layer = L.layerGroup().addTo(map);
-    map.on('click', (event) => { if (picking) showPoint(event.latlng); });
+    map.on('click', (event) => {
+      if (picking) { showPoint(event.latlng); return; }
+      const lake = lakeAt(event.latlng);
+      if (lake) L.popup().setLatLng(event.latlng)
+        .setContent(node('strong',lake.name || 'Озеро без названия')).openOn(map);
+    });
     render();
   }
   async function signIn(contact) {
