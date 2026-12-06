@@ -11,7 +11,7 @@ import re
 import secrets
 import sqlite3
 import time
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, parse_qs
 from wsgiref.simple_server import make_server
 
 ROOT = Path(__file__).resolve().parent
@@ -33,6 +33,7 @@ def database():
     DATABASE.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DATABASE, timeout=10)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS markers (
             id INTEGER PRIMARY KEY, author INTEGER NOT NULL, lat REAL NOT NULL,
@@ -49,6 +50,17 @@ def database():
             joined INTEGER NOT NULL, last_seen INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS users_last_seen ON users(last_seen);
+        CREATE TABLE IF NOT EXISTS marker_ids (
+            singleton INTEGER PRIMARY KEY CHECK(singleton = 1), last_id INTEGER NOT NULL
+        );
+        INSERT OR IGNORE INTO marker_ids SELECT 1, COALESCE(MAX(id), 0) FROM markers;
+        CREATE TABLE IF NOT EXISTS comments (
+            id INTEGER PRIMARY KEY, marker_id INTEGER NOT NULL REFERENCES markers(id) ON DELETE CASCADE,
+            author INTEGER NOT NULL, display_name TEXT NOT NULL, text TEXT NOT NULL,
+            reply_to INTEGER REFERENCES comments(id) ON DELETE SET NULL, created INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS comments_marker ON comments(marker_id, id);
+        CREATE INDEX IF NOT EXISTS comments_author ON comments(author, created);
     """)
     return conn
 
@@ -181,6 +193,62 @@ def json_result(start_response, status, value):
     return [body]
 
 
+def visible_marker(conn, marker_id, now):
+    marker = conn.execute(
+        "SELECT lat, lon, expires FROM markers WHERE id = ? AND expires > ?", (marker_id, now),
+    ).fetchone()
+    if marker is None or lake_at(marker["lat"], marker["lon"]) is None:
+        raise ApiError("404 Not Found", "Метка уже недоступна.")
+    return marker
+
+
+def marker_comments(conn, environ, method, marker_id, now):
+    marker = visible_marker(conn, marker_id, now)
+    if method == "GET":
+        raw_before = parse_qs(environ.get("QUERY_STRING", "")).get("before", [""])[0]
+        if raw_before and not re.fullmatch(r"[1-9][0-9]{0,17}", raw_before):
+            raise ApiError("400 Bad Request", "Некорректная страница комментариев.")
+        before = int(raw_before) if raw_before else 2**63 - 1
+        rows = conn.execute("""
+            SELECT c.id, c.display_name, c.text, c.created, c.reply_to,
+                   p.display_name AS reply_name, substr(p.text, 1, 100) AS reply_text
+            FROM comments c LEFT JOIN comments p ON p.id = c.reply_to
+            WHERE c.marker_id = ? AND c.id < ? ORDER BY c.id DESC LIMIT 51
+        """, (marker_id, before)).fetchall()
+        return "200 OK", {"comments": [dict(row) for row in reversed(rows[:50])],
+                          "more": len(rows) > 50, "expires": marker["expires"]}
+    author = session_author(conn, environ, now)
+    data = request_json(environ)
+    message = data.get("text")
+    reply = data.get("reply_to")
+    if not isinstance(message, str) or not 1 <= len(message.strip()) <= 500:
+        raise ApiError("400 Bad Request", "Введите комментарий от 1 до 500 символов.")
+    try:
+        message = message.strip()
+        message.encode("utf-8")
+    except UnicodeError:
+        raise ApiError("400 Bad Request", "В комментарии есть некорректные символы.") from None
+    if reply is not None and (type(reply) is not int or not 0 < reply < 2**63 or
+            conn.execute("SELECT 1 FROM comments WHERE marker_id = ? AND id = ?", (marker_id, reply)).fetchone() is None):
+        raise ApiError("400 Bad Request", "Комментарий для ответа не найден.")
+    record_presence(conn, author, now)
+    recent = conn.execute("SELECT COUNT(*) FROM comments WHERE author = ? AND created > ?",
+                          (author, now - 60)).fetchone()[0]
+    if recent >= 8:
+        raise ApiError("429 Too Many Requests", "Подождите немного, прежде чем отправить ещё один комментарий.")
+    name = conn.execute("SELECT name FROM users WHERE id = ?", (author,)).fetchone()[0]
+    display_name = name.split(maxsplit=1)[0] if name != "Пользователь MAX" else "Рыбак"
+    cursor = conn.execute("INSERT INTO comments (marker_id, author, display_name, text, reply_to, created) "
+                          "VALUES (?, ?, ?, ?, ?, ?)", (marker_id, author, display_name, message, reply, now))
+    parent = conn.execute("SELECT display_name, substr(text, 1, 100) AS text FROM comments WHERE id = ?",
+                          (reply,)).fetchone() if reply else None
+    return "201 Created", {"comment": {
+        "id": cursor.lastrowid, "display_name": display_name, "text": message, "created": now,
+        "reply_to": reply, "reply_name": parent["display_name"] if parent else None,
+        "reply_text": parent["text"] if parent else None,
+    }}
+
+
 def application(environ, start_response):
     path = environ.get("PATH_INFO", "/")
     method = environ["REQUEST_METHOD"]
@@ -244,11 +312,18 @@ def application(environ, start_response):
                 "total": total, "online": [dict(row) for row in rows], "window": ONLINE_WINDOW,
             })
 
+        thread = re.fullmatch(r"/api/markers/([1-9][0-9]{0,17})/comments", path)
+        if thread and method in ("GET", "POST"):
+            with closing(database()) as conn, conn:
+                status, result = marker_comments(conn, environ, method, int(thread[1]), now)
+            return json_result(start_response, status, result)
+
         if path == "/api/markers" and method in ("GET", "POST"):
             with closing(database()) as conn, conn:
                 if method == "GET":
                     rows = conn.execute(
-                        "SELECT id, lat, lon, lake, status, note, expires FROM markers "
+                        "SELECT id, lat, lon, lake, status, note, expires, "
+                        "(SELECT COUNT(*) FROM comments WHERE marker_id = markers.id) AS comment_count FROM markers "
                         "WHERE expires > ? ORDER BY expires DESC, id DESC",
                         (now,),
                     ).fetchall()
@@ -260,12 +335,15 @@ def application(environ, start_response):
                     author = session_author(conn, environ, now)
                     fields = marker_fields(request_json(environ))
                     record_presence(conn, author, now)
+                    conn.execute("UPDATE marker_ids SET last_id = MAX(last_id, "
+                                 "(SELECT COALESCE(MAX(id), 0) FROM markers)) + 1 WHERE singleton = 1")
+                    marker_id = conn.execute("SELECT last_id FROM marker_ids WHERE singleton = 1").fetchone()[0]
                     conn.execute("DELETE FROM markers WHERE expires <= ?", (now,))
-                    cursor = conn.execute(
-                        "INSERT INTO markers (lat, lon, lake, status, note, author, expires) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)", (*fields, author, now + LIFETIME),
+                    conn.execute(
+                        "INSERT INTO markers (id, lat, lon, lake, status, note, author, expires) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (marker_id, *fields, author, now + LIFETIME),
                     )
-                    result = {"id": cursor.lastrowid, "expires": now + LIFETIME}
+                    result = {"id": marker_id, "expires": now + LIFETIME, "comment_count": 0}
             return json_result(start_response, "200 OK" if method == "GET" else "201 Created", result)
 
         raise ApiError("404 Not Found", "Страница не найдена.")

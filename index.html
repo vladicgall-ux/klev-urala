@@ -17,14 +17,14 @@ button{cursor:pointer;color:inherit}
 button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #34786c;outline-offset:3px}
 button:disabled{opacity:.55;cursor:wait}
 header{background:#122a31;color:#f8f8ed;border-bottom:1px solid #315054}
-.top,main{max-width:1450px;margin:auto;padding-inline:clamp(16px,4vw,60px)}
+.top,main{max-width:1450px;margin:auto;padding-left:max(env(safe-area-inset-left),clamp(16px,4vw,60px));padding-right:max(env(safe-area-inset-right),clamp(16px,4vw,60px))}
 .top{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:72px}
 .brand{font-size:clamp(18px,3vw,23px);font-weight:850;letter-spacing:-.04em;display:flex;gap:10px;align-items:center}
-.brand b{color:#122a31;background:var(--gold);border-radius:50%;width:32px;height:32px;display:grid;place-items:center}
+.brand b{color:#122a31;background:var(--gold);border-radius:50%;width:32px;height:32px;display:grid;place-items:center;flex:none}
 .account{font-size:.82rem;color:#d1e4dc;text-align:right}
 .account-tools{display:flex;gap:10px;align-items:center}
 .account-tools button{border:1px solid #76918a;background:#25453f;color:#fff;border-radius:8px;padding:5px 9px;font-size:.8rem}
-main{padding-bottom:32px}
+main{padding-bottom:calc(32px + env(safe-area-inset-bottom))}
 .intro{display:flex;justify-content:space-between;align-items:end;gap:18px;padding:31px 0 23px}
 .intro p{margin:8px 0 0;color:var(--muted)}
 .region{color:var(--green);font-size:.78rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase}
@@ -59,7 +59,11 @@ h3{font-size:.97rem}
 .filters button{border:1px solid var(--line);border-radius:99px;background:white;font-size:.79rem;padding:6px 9px;font-weight:650}
 .filters button[aria-pressed=true]{background:var(--green);color:white;border-color:var(--green)}
 .items{display:grid;gap:8px;max-height:52vh;overflow:auto}
-.item{border:1px solid var(--line);background:white;text-align:left;width:100%;padding:11px;border-radius:12px}
+.item{border:1px solid var(--line);background:white;text-align:left;width:100%;border-radius:12px;min-width:0}
+.item-link{display:block;width:100%;padding:11px;text-align:left;border:0;border-radius:12px;background:transparent}
+.thread-open{min-height:44px;background:transparent;color:var(--green);font-weight:750;border:0;padding:7px 11px;text-align:left}
+.item>.thread-open{width:100%;border-top:1px solid var(--line);border-radius:0 0 12px 12px}
+.thread-open:hover{background:#e8eee6}
 .item:hover{border-color:var(--green)}
 .item-top{display:flex;justify-content:space-between;align-items:center;gap:7px;margin-bottom:5px}
 .item p,.empty{color:var(--muted);font-size:.87rem;overflow-wrap:anywhere;white-space:pre-wrap}
@@ -92,8 +96,28 @@ fieldset legend{font-weight:700;font-size:.9rem}
 .admin-users{display:grid;gap:6px;padding:0;list-style:none}
 .admin-users li{padding:7px 10px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
 .admin-users small{display:block;color:var(--muted)}
+.thread-dialog{width:min(580px,calc(100% - 24px))}
+.thread-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.thread-header button{min-width:44px;min-height:44px;padding:4px}
+.thread-log{display:grid;gap:8px;max-height:min(42vh,380px);max-height:min(42dvh,380px);overflow:auto;overscroll-behavior:contain;margin:12px 0}
+.message{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:white;min-width:0}
+.message-header{display:flex;gap:8px;justify-content:space-between;align-items:baseline}
+.message time{font-size:.77rem;color:var(--muted);white-space:nowrap}
+.message p{white-space:pre-wrap;overflow-wrap:anywhere}
+.quote{border-left:3px solid #6e9a87;padding:3px 8px;color:var(--muted);font-size:.85rem;margin:5px 0;overflow-wrap:anywhere}
+.reply-action{border:0;background:transparent;color:var(--green);font-weight:700;min-height:36px;padding:2px 6px}
+.reply-strip{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.reply-strip button{min-height:44px}
+.thread-dialog textarea{min-height:68px}
 @media(max-width:760px){.layout{grid-template-columns:1fr}.intro{align-items:flex-start;flex-direction:column;gap:12px;padding:23px 0 15px}.top{min-height:55px}.items{max-height:none}#map{height:52svh;min-height:330px}.feed{padding:13px}}
 @media(max-width:480px){.map-help{align-items:flex-start;flex-direction:column}}
+@media(pointer:coarse){.top button,.filters button,.reply-action{min-height:44px}}
+@media(max-width:620px){
+  .brand{font-size:clamp(16px,4.7vw,21px)}
+  .thread-dialog{margin:auto 0 0;width:100%;max-width:none;max-height:calc(100dvh - env(safe-area-inset-top));border-radius:20px 20px 0 0;padding-bottom:calc(16px + env(safe-area-inset-bottom))}
+  .thread-log{max-height:min(37dvh,330px)}
+  .search,form input[type=text],form textarea{font-size:16px}
+}
 </style>
 </head>
 <body>
@@ -158,6 +182,24 @@ fieldset legend{font-weight:700;font-size:.9rem}
   <ul id="admin-users" class="admin-users" aria-label="Пользователи онлайн"></ul>
   <div class="actions"><button id="admin-close" class="soft" type="button">Закрыть</button></div>
 </dialog>
+<dialog id="thread" class="thread-dialog" aria-labelledby="thread-title">
+  <div class="thread-header">
+    <div><h2 id="thread-title">Обсуждение</h2><p id="thread-meta" class="notice"></p></div>
+    <button id="thread-close" class="soft" type="button" aria-label="Закрыть обсуждение">×</button>
+  </div>
+  <button id="thread-older" type="button" class="soft" hidden>Ранние комментарии</button>
+  <div id="thread-log" class="thread-log" aria-label="Комментарии"></div>
+  <p id="thread-message" class="error" role="status" hidden></p>
+  <p id="thread-guest" class="notice" hidden>Чтобы написать или ответить, откройте приложение через бота MAX.</p>
+  <form id="thread-form" hidden>
+    <div id="thread-reply" class="reply-strip" hidden>
+      <p class="quote" id="thread-reply-label"></p>
+      <button id="thread-reply-cancel" class="soft" type="button" aria-label="Отменить ответ">×</button>
+    </div>
+    <label>Комментарий<textarea id="thread-text" required maxlength="500" rows="2" placeholder="Напишите, что хотите уточнить"></textarea></label>
+    <div class="actions"><button id="thread-send" class="primary" type="submit">Отправить</button></div>
+  </form>
+</dialog>
 <div id="toast" role="status" hidden></div>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
@@ -166,12 +208,15 @@ document.addEventListener('DOMContentLoaded', () => {
   const statuses = {biting:'Клюёт', quiet:'Не клюёт'};
   const form = $('report-form');
   const dialog = $('report');
+  const threadDialog = $('thread');
   const search = $('search');
   const demoKey = 'uelgi-bites-v1';
   let map, layer, bounds, mapLakes = [], point, draft, token, activeTimer, toastTimer;
   let selectionVersion = 0, adminPending = false;
   let markers = [], filter = 'all', clockOffset = 0, picking = false;
   let mapPins = new Map(), visualKey = '', refreshPending = false;
+  let thread = null, replyTo = null, threadGeneration = 0, commentRequest = false;
+  let threadComments = [], moreComments = false, threadExpired = false;
   let localDemo = readDemo();
   const now = () => Math.floor(Date.now()/1000 + clockOffset);
 
@@ -207,7 +252,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     let data;
     try { data = await response.json(); } catch { throw Error('Сервис временно недоступен.'); }
-    if (!response.ok) throw Error(data.error);
+    if (!response.ok) throw Object.assign(Error(data.error),{status:response.status});
     return data;
   }
   function showToast(message) {
@@ -226,7 +271,15 @@ document.addEventListener('DOMContentLoaded', () => {
     if (m.note) pane.append(node('p',m.note));
     pane.append(node('small','Исчезнет через '+timeLeft(m.expires)));
     pane.append(node('p',coordinates(m.lat,m.lon),'notice'));
+    pane.append(discussionButton(m));
     return pane;
+  }
+  function discussionButton(marker) {
+    const count = marker.comment_count || 0;
+    const button = node('button','Обсуждение' + (count ? ' · ' + count : ''),'thread-open');
+    button.type = 'button';
+    button.onclick = () => openThread(marker);
+    return button;
   }
   function render() {
     clearTimeout(activeTimer);
@@ -240,7 +293,8 @@ document.addEventListener('DOMContentLoaded', () => {
         'Пока нет свежих меток. Расскажите, как клюёт на вашем озере.', 'empty'));
     }
     for (const m of visible) {
-      const button = node('button', null, 'item');
+      const card = node('article', null, 'item');
+      const button = node('button', null, 'item-link');
       button.type = 'button';
       const top = node('span', null, 'item-top');
       const expiry = node('time','ещё '+timeLeft(m.expires));
@@ -253,9 +307,10 @@ document.addEventListener('DOMContentLoaded', () => {
         map.setView([m.lat,m.lon],12);
         mapPins.get(m.id)?.openPopup();
       };
-      list.append(button);
+      card.append(button,discussionButton(m));
+      list.append(card);
     }
-    const key = visible.map(m=>m.id+':'+m.expires).join(',');
+    const key = visible.map(m=>m.id+':'+m.expires+':'+(m.comment_count||0)).join(',');
     if (layer && key !== visualKey) {
       visualKey = key;
       layer.clearLayers();
@@ -458,6 +513,11 @@ document.addEventListener('DOMContentLoaded', () => {
       token = session.token;
       $('admin-open').hidden = !session.admin;
       $('account').textContent = 'Вход через MAX';
+      if (threadDialog.open && !threadExpired) {
+        $('thread-guest').hidden = true;
+        $('thread-form').hidden = false;
+        renderComments(false);
+      }
     } catch (error) {
       $('account').textContent = 'Гость';
       showToast(error.message);
@@ -489,13 +549,142 @@ document.addEventListener('DOMContentLoaded', () => {
       errorEl.hidden = false;
     } finally { adminPending = false; }
   }
+  function setReply(message) {
+    replyTo = message;
+    $('thread-reply').hidden = !message;
+    $('thread-reply-label').textContent = message ? message.display_name + ' · ' + message.text.slice(0,100) : '';
+    if (message) $('thread-text').focus();
+  }
+  function openThread(marker) {
+    threadGeneration++;
+    thread = marker;
+    threadComments = [];
+    moreComments = false;
+    threadExpired = false;
+    commentRequest = false;
+    $('thread-title').textContent = marker.lake;
+    $('thread-meta').textContent = 'Обсуждение метки · ещё ' + timeLeft(marker.expires);
+    $('thread-text').value = '';
+    $('thread-message').hidden = true;
+    $('thread-older').hidden = true;
+    $('thread-send').disabled = false;
+    $('thread-guest').hidden = Boolean(token) || demo;
+    $('thread-form').hidden = !token && !demo;
+    setReply(null);
+    $('thread-log').replaceChildren(node('p','Загружаем комментарии…','notice'));
+    threadDialog.showModal();
+    loadComments();
+  }
+  function commentNotice(message) {
+    $('thread-message').textContent = message;
+    $('thread-message').hidden = !message;
+  }
+  function renderComments(older) {
+    const log = $('thread-log');
+    const height = log.scrollHeight;
+    const scroll = log.scrollTop;
+    const nearEnd = height - scroll - log.clientHeight < 35;
+    const fragments = document.createDocumentFragment();
+    if (!threadComments.length) fragments.append(node('p','Комментариев пока нет.','notice'));
+    for (const comment of threadComments) {
+      const article = node('article',null,'message');
+      const header = node('div',null,'message-header');
+      const date = new Date(comment.created * 1000);
+      const time = node('time',date.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}));
+      time.dateTime = date.toISOString();
+      header.append(node('strong',comment.display_name),time);
+      article.append(header);
+      if (comment.reply_name) article.append(node('p',comment.reply_name + ' · ' + comment.reply_text,'quote'));
+      article.append(node('p',comment.text));
+      if (token || demo) {
+        const reply = node('button','Ответить','reply-action');
+        reply.type = 'button';
+        reply.onclick = () => setReply(comment);
+        article.append(reply);
+      }
+      fragments.append(article);
+    }
+    log.replaceChildren(fragments);
+    log.scrollTop = older ? scroll + log.scrollHeight - height : nearEnd ? log.scrollHeight : scroll;
+    $('thread-older').hidden = !moreComments;
+  }
+  function demoNotes(id) {
+    try { return JSON.parse(localStorage.getItem('klev-comments-' + id)) || []; }
+    catch { return []; }
+  }
+  async function loadComments(older = false) {
+    if (!threadDialog.open || !thread || threadExpired || commentRequest) return;
+    const generation = threadGeneration;
+    commentRequest = true;
+    try {
+      if (thread.expires <= now()) throw Object.assign(Error('Срок действия метки истёк.'),{status:404});
+      const before = older ? '?before=' + threadComments[0].id : '';
+      const data = demo ? {comments:demoNotes(thread.id),more:false} :
+        await api('markers/' + thread.id + '/comments' + before);
+      if (generation !== threadGeneration) return;
+      if (older || !threadComments.length) moreComments = data.more;
+      const combined = new Map(threadComments.map(c=>[c.id,c]));
+      for (const comment of data.comments) combined.set(comment.id,comment);
+      const next = [...combined.values()].sort((a,b)=>a.id-b.id);
+      const changed = next.length !== threadComments.length || next.some((c,i)=>c.id!==threadComments[i]?.id);
+      threadComments = next;
+      if (changed || $('thread-log').textContent.includes('Загружаем')) renderComments(older);
+      $('thread-meta').textContent = 'Обсуждение метки · ещё ' + timeLeft(thread.expires);
+    } catch (error) {
+      if (generation !== threadGeneration) return;
+      if (error.status === 404) {
+        threadExpired = true;
+        $('thread-form').hidden = $('thread-guest').hidden = $('thread-older').hidden = true;
+        $('thread-log').replaceChildren();
+      }
+      commentNotice(error.message);
+    } finally { if (generation === threadGeneration) commentRequest = false; }
+  }
+  $('thread-close').onclick = () => threadDialog.close();
+  threadDialog.onclose = () => { threadGeneration++; thread = null; };
+  $('thread-older').onclick = () => loadComments(true);
+  $('thread-reply-cancel').onclick = () => setReply(null);
+  $('thread-form').onsubmit = async (event) => {
+    event.preventDefault();
+    if (!thread || threadExpired) return;
+    const message = $('thread-text').value.trim();
+    if (!message) { commentNotice('Введите комментарий.'); return; }
+    const current = thread;
+    const generation = threadGeneration;
+    $('thread-send').disabled = true;
+    commentNotice('');
+    try {
+      let posted;
+      if (demo) {
+        const notes = demoNotes(current.id);
+        posted = {id:Date.now(),display_name:'Вы',text:message,created:now(),
+          reply_name:replyTo?.display_name,reply_text:replyTo?.text.slice(0,100)};
+        notes.push(posted);
+        localStorage.setItem('klev-comments-' + current.id,JSON.stringify(notes));
+      } else {
+        ({comment:posted} = await api('markers/' + current.id + '/comments',{text:message,reply_to:replyTo?.id ?? null}));
+      }
+      if (generation !== threadGeneration) return;
+      $('thread-text').value = '';
+      setReply(null);
+      if (!threadComments.some(comment => comment.id === posted.id)) {
+        threadComments.push(posted);
+        renderComments(false);
+      }
+      $('thread-log').scrollTop = $('thread-log').scrollHeight;
+      refresh();
+    } catch (error) {
+      if (generation === threadGeneration) commentNotice(error.message);
+    } finally { if (generation === threadGeneration) $('thread-send').disabled = false; }
+  };
 
   initMap();
   refresh();
   signIn();
   if (!demo) setInterval(() => { refresh(); heartbeat(); loadAdmin(); },20000);
+  setInterval(() => { if (!document.hidden) loadComments(); }, 12000);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) { refresh(); heartbeat(); loadAdmin(); }
+    if (!document.hidden) { refresh(); heartbeat(); loadAdmin(); loadComments(); }
   });
   $('admin-open').onclick = () => { $('admin').showModal(); loadAdmin(); };
   $('admin-close').onclick = () => $('admin').close();
