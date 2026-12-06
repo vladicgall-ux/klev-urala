@@ -15,8 +15,10 @@ from wsgiref.simple_server import make_server
 ROOT = Path(__file__).resolve().parent
 DATABASE = Path(os.environ.get("FISH_DB", ROOT / "data" / "markers.sqlite3"))
 BOT_TOKEN = os.environ.get("MAX_BOT_TOKEN", "")
+ADMIN_IDS = frozenset(os.environ.get("MAX_ADMIN_IDS", "").replace(",", " ").split())
 LIFETIME = 5 * 3600
 SESSION_LIFETIME = 12 * 3600
+ONLINE_WINDOW = 60
 STATUS = {"biting", "quiet"}
 
 
@@ -39,6 +41,11 @@ def database():
             token_hash TEXT PRIMARY KEY, author INTEGER NOT NULL, expires INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires);
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL,
+            joined INTEGER NOT NULL, last_seen INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS users_last_seen ON users(last_seen);
     """)
     return conn
 
@@ -65,9 +72,37 @@ def validate_max(raw, now):
         user_id = user["id"]
         if type(user_id) is not int or not 0 < user_id < 2**63:
             raise ValueError
-        return user_id
+        names = [profile_text(user.get(field)) for field in ("first_name", "last_name")]
+        return user_id, " ".join(filter(None, names)) or "Пользователь MAX", profile_text(user.get("username"))
     except (ValueError, KeyError, TypeError):
         raise ApiError("401 Unauthorized", "Откройте приложение заново через бота MAX.") from None
+
+
+def profile_text(value):
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.encode("utf-8", errors="replace").decode().split())[:80]
+
+
+def session_author(conn, environ, now):
+    auth = environ.get("HTTP_AUTHORIZATION", "")
+    token = auth.removeprefix("Bearer ")
+    if auth.startswith("Bearer ") and re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        session = conn.execute(
+            "SELECT author FROM sessions WHERE token_hash = ? AND expires > ?",
+            (hashlib.sha256(token.encode()).hexdigest(), now),
+        ).fetchone()
+        if session:
+            return session["author"]
+    raise ApiError("401 Unauthorized", "Для этого действия откройте приложение заново в MAX.")
+
+
+def record_presence(conn, author, now):
+    conn.execute(
+        "INSERT INTO users VALUES (?, 'Пользователь MAX', '', ?, ?) "
+        "ON CONFLICT(id) DO UPDATE SET last_seen = MAX(users.last_seen, excluded.last_seen)",
+        (author, now, now),
+    )
 
 
 def request_json(environ):
@@ -129,13 +164,39 @@ def application(environ, start_response):
             raw = request_json(environ).get("initData")
             if not isinstance(raw, str):
                 raise ApiError("400 Bad Request", "Вход доступен через MAX.")
-            author = validate_max(raw, now)
+            author, name, username = validate_max(raw, now)
             token = secrets.token_urlsafe(32)
             with closing(database()) as conn, conn:
                 conn.execute("DELETE FROM sessions WHERE expires <= ?", (now,))
                 conn.execute("INSERT INTO sessions VALUES (?, ?, ?)",
                              (hashlib.sha256(token.encode()).hexdigest(), author, now + SESSION_LIFETIME))
-            return json_result(start_response, "200 OK", {"token": token})
+                conn.execute(
+                    "INSERT INTO users VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+                    "name = excluded.name, username = excluded.username, "
+                    "last_seen = MAX(users.last_seen, excluded.last_seen)",
+                    (author, name, username, now, now),
+                )
+            return json_result(start_response, "200 OK", {"token": token, "admin": str(author) in ADMIN_IDS})
+
+        if path == "/api/presence" and method == "POST":
+            with closing(database()) as conn, conn:
+                record_presence(conn, session_author(conn, environ, now), now)
+            return json_result(start_response, "200 OK", {"ok": True})
+
+        if path == "/api/admin/stats" and method == "GET":
+            with closing(database()) as conn, conn:
+                author = session_author(conn, environ, now)
+                if str(author) not in ADMIN_IDS:
+                    raise ApiError("403 Forbidden", "Этот раздел доступен администратору.")
+                rows = conn.execute(
+                    "SELECT CAST(id AS TEXT) AS id, name, username, last_seen FROM users "
+                    "WHERE last_seen > ? ORDER BY last_seen DESC, id",
+                    (now - ONLINE_WINDOW,),
+                ).fetchall()
+                total = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            return json_result(start_response, "200 OK", {
+                "total": total, "online": [dict(row) for row in rows], "window": ONLINE_WINDOW,
+            })
 
         if path == "/api/markers" and method in ("GET", "POST"):
             with closing(database()) as conn, conn:
@@ -147,21 +208,13 @@ def application(environ, start_response):
                     ).fetchall()
                     result = {"markers": [dict(row) for row in rows], "now": now}
                 else:
-                    auth = environ.get("HTTP_AUTHORIZATION", "")
-                    token = auth.removeprefix("Bearer ")
-                    if not auth.startswith("Bearer ") or not re.fullmatch(r"[\w-]{43}", token):
-                        raise ApiError("401 Unauthorized", "Для публикации откройте приложение в MAX.")
-                    session = conn.execute(
-                        "SELECT author FROM sessions WHERE token_hash = ? AND expires > ?",
-                        (hashlib.sha256(token.encode()).hexdigest(), now),
-                    ).fetchone()
-                    if not session:
-                        raise ApiError("401 Unauthorized", "Сессия истекла. Откройте приложение заново в MAX.")
+                    author = session_author(conn, environ, now)
                     fields = marker_fields(request_json(environ))
+                    record_presence(conn, author, now)
                     conn.execute("DELETE FROM markers WHERE expires <= ?", (now,))
                     cursor = conn.execute(
                         "INSERT INTO markers (lat, lon, lake, status, note, author, expires) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)", (*fields, session["author"], now + LIFETIME),
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)", (*fields, author, now + LIFETIME),
                     )
                     result = {"id": cursor.lastrowid, "expires": now + LIFETIME}
             return json_result(start_response, "200 OK" if method == "GET" else "201 Created", result)

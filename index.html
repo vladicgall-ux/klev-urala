@@ -21,7 +21,9 @@ header{background:#122a31;color:#f8f8ed;border-bottom:1px solid #315054}
 .top{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:72px}
 .brand{font-size:clamp(18px,3vw,23px);font-weight:850;letter-spacing:-.04em;display:flex;gap:10px;align-items:center}
 .brand b{color:#122a31;background:var(--gold);border-radius:50%;width:32px;height:32px;display:grid;place-items:center}
-.account{font-size:.82rem;color:#d1e4dc}
+.account{font-size:.82rem;color:#d1e4dc;text-align:right}
+.account-tools{display:flex;gap:10px;align-items:center}
+.account-tools button{border:1px solid #76918a;background:#25453f;color:#fff;border-radius:8px;padding:5px 9px;font-size:.8rem}
 main{padding-bottom:32px}
 .intro{display:flex;justify-content:space-between;align-items:end;gap:18px;padding:31px 0 23px}
 .intro p{margin:8px 0 0;color:var(--muted)}
@@ -47,6 +49,7 @@ h3{font-size:.97rem}
 #map:empty{display:grid;place-items:center}
 .map-help{position:absolute;left:12px;top:74px;right:12px;z-index:400;background:#fafbf5;border-radius:10px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:9px;box-shadow:0 5px 25px #223a3350;font-size:.88rem}
 .map-help button{padding:6px 9px}
+.map-help-actions{display:flex;gap:6px;flex-shrink:0}
 [hidden]{display:none!important}
 .map-message{padding:10px 14px;background:#fff2d6;color:#614512;font-size:.84rem}
 .feed{padding:16px}
@@ -67,6 +70,7 @@ h3{font-size:.97rem}
 .legend i{display:inline-block;width:9px;height:9px;background:var(--live);border-radius:50%;margin-right:5px}.legend .q{background:var(--quiet)}
 .pin{display:grid;place-items:center;background:var(--live);color:white;border:2px solid white;box-shadow:0 2px 6px #163c37aa;border-radius:50%;font-weight:800}
 .pin.quiet{background:var(--quiet)}
+.pin.draft{background:#ffcf77;color:#173a36;cursor:grab}
 .popup h3{margin-top:5px}.popup p{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere}.popup small{color:#45635a}
 dialog{width:min(440px,calc(100% - 24px));max-height:calc(100% - 24px);border:1px solid var(--line);border-radius:19px;padding:20px;background:var(--paper);color:var(--ink)}
 dialog::backdrop{background:#0b2426a8}
@@ -80,11 +84,18 @@ fieldset legend{font-weight:700;font-size:.9rem}
 .notice{color:var(--muted);font-size:.84rem}
 .error{color:#873619;font-size:.88rem}
 #toast{position:fixed;bottom:calc(14px + env(safe-area-inset-bottom));right:16px;z-index:600;background:#173a36;color:white;border:1px solid #4d7568;padding:11px 14px;border-radius:10px;max-width:calc(100% - 32px);font-size:.9rem}
+.admin-metrics{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+.admin-metrics p{padding:10px;background:#e8eee6;border-radius:10px;color:var(--muted)}
+.admin-metrics strong{display:block;color:var(--ink);font-size:1.55rem}
+.admin-users{display:grid;gap:6px;padding:0;list-style:none}
+.admin-users li{padding:7px 10px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
+.admin-users small{display:block;color:var(--muted)}
 @media(max-width:760px){.layout{grid-template-columns:1fr}.intro{align-items:flex-start;flex-direction:column;gap:12px;padding:23px 0 15px}.top{min-height:55px}.items{max-height:none}#map{height:52svh;min-height:330px}.feed{padding:13px}}
+@media(max-width:480px){.map-help{align-items:flex-start;flex-direction:column}}
 </style>
 </head>
 <body>
-<header><div class="top"><div class="brand"><b aria-hidden="true">≈</b> Клёв Урала</div><div class="account" id="account">Гость</div></div></header>
+<header><div class="top"><div class="brand"><b aria-hidden="true">≈</b> Клёв Урала</div><div class="account-tools"><span class="account" id="account">Гость</span><button id="admin-open" type="button" hidden>Админ-панель</button></div></div></header>
 <main>
 <section class="intro">
   <div><div class="region">Челябинская область</div><h1>Где клюёт?</h1><p>Свежие отметки рыбаков на озёрах. Каждая видна 5 часов.</p></div>
@@ -97,7 +108,13 @@ fieldset legend{font-weight:700;font-size:.9rem}
       <button id="reset" class="soft" type="button" aria-label="Обзор области" title="Обзор области">◎</button>
       <div id="results" class="search-results" hidden></div>
     </div>
-    <div id="selection" class="map-help" hidden><span>Нажмите на место рыбалки на карте.</span><button class="soft" id="cancel-point" type="button">Отмена</button></div>
+    <div id="selection" class="map-help" hidden>
+      <span id="selection-message" role="status"></span>
+      <div class="map-help-actions">
+        <button class="soft" id="cancel-point" type="button">Отмена</button>
+        <button class="primary" id="confirm-point" type="button" disabled>Далее</button>
+      </div>
+    </div>
     <div id="map"><p id="map-load" class="notice">Загрузка карты…</p></div>
     <div id="map-message" class="map-message" hidden></div>
     <div class="legend"><span><i></i>Клюёт</span><span><i class="q"></i>Не клюёт</span></div>
@@ -116,7 +133,8 @@ fieldset legend{font-weight:700;font-size:.9rem}
 <dialog id="report" aria-labelledby="report-title">
   <form id="report-form">
     <h2 id="report-title">Новая метка</h2>
-    <label>Озеро<input name="lake" type="text" maxlength="60" required placeholder="Например, Уелги"></label>
+    <p class="notice" id="report-coordinates"></p>
+    <label>Озеро<input name="lake" type="text" maxlength="60" placeholder="Например, Уелги"></label>
     <fieldset><legend>Как клёв?</legend>
       <label><input name="status" type="radio" value="biting" required> Клюёт</label>
       <label><input name="status" type="radio" value="quiet" required> Не клюёт</label>
@@ -126,6 +144,17 @@ fieldset legend{font-weight:700;font-size:.9rem}
     <p class="error" id="form-error" role="alert" hidden></p>
     <div class="actions"><button class="soft" id="cancel-form" type="button">Отмена</button><button class="primary" id="publish" type="submit">Опубликовать</button></div>
   </form>
+</dialog>
+<dialog id="admin" aria-labelledby="admin-title">
+  <h2 id="admin-title">Админ-панель</h2>
+  <div class="admin-metrics">
+    <p><strong id="user-total">…</strong>Вошли через MAX</p>
+    <p><strong id="user-online">…</strong>Сейчас онлайн</p>
+  </div>
+  <p class="notice">Онлайн — пользователи, активные за последнюю минуту.</p>
+  <p id="admin-error" class="error" role="alert" hidden></p>
+  <ul id="admin-users" class="admin-users" aria-label="Пользователи онлайн"></ul>
+  <div class="actions"><button id="admin-close" class="soft" type="button">Закрыть</button></div>
 </dialog>
 <div id="toast" role="status" hidden></div>
 <script>
@@ -147,7 +176,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const search = $('search');
   const bounds = [[51.9,57.1],[56.4,63.6]];
   const demoKey = 'uelgi-bites-v1';
-  let map, layer, point, currentLake, token, activeTimer, toastTimer;
+  let map, layer, point, draft, currentLake, token, activeTimer, toastTimer;
+  let selectionVersion = 0, adminPending = false;
   let markers = [], filter = 'all', clockOffset = 0, picking = false;
   let mapPins = new Map(), visualKey = '', refreshPending = false;
   let localDemo = readDemo();
@@ -203,6 +233,7 @@ document.addEventListener('DOMContentLoaded', () => {
     pane.append(node('span',statuses[m.status],'status '+m.status),node('h3',m.lake));
     if (m.note) pane.append(node('p',m.note));
     pane.append(node('small','Исчезнет через '+timeLeft(m.expires)));
+    pane.append(node('p',coordinates(m.lat,m.lon),'notice'));
     return pane;
   }
   function render() {
@@ -244,7 +275,7 @@ document.addEventListener('DOMContentLoaded', () => {
         pin.on('click', () => {
           if (picking) {
             pin.closePopup();
-            selectPoint(pin.getLatLng());
+            showPoint(pin.getLatLng());
           }
         });
         mapPins.set(m.id,pin);
@@ -299,15 +330,70 @@ document.addEventListener('DOMContentLoaded', () => {
     $('results').hidden = false;
   }
   function stopPicking() {
+    selectionVersion++;
     picking = false;
+    draft?.remove();
+    draft = undefined;
     $('selection').hidden = true;
     if (map) map.getContainer().style.cursor = '';
   }
-  function selectPoint(latlng) {
+  function coordinates(lat, lon) {
+    return lat.toFixed(6) + ', ' + lon.toFixed(6);
+  }
+  function withinMap({lat, lng}) {
+    return L.latLngBounds(bounds).contains([lat, lng]);
+  }
+  function showPoint(latlng, accuracy) {
+    if (!withinMap(latlng)) {
+      $('selection-message').textContent = 'Точка вне области карты. Выберите место внутри области.';
+      return;
+    }
     point = latlng;
+    const position = coordinates(point.lat,point.lng);
+    const precision = Number.isFinite(accuracy) ? ' · точность ±' + Math.ceil(accuracy) + ' м' : '';
+    $('selection-message').textContent = position + precision + '. Метку можно передвинуть.';
+    $('confirm-point').disabled = false;
+    if (draft) { draft.setLatLng(point); return; }
+    const icon = L.divIcon({className:'pin draft',html:'＋',iconSize:[32,32]});
+    draft = L.marker(point,{icon,draggable:true,zIndexOffset:1000,title:'Передвинуть метку'}).addTo(map);
+    draft.on('dragend', () => {
+      const moved = draft.getLatLng();
+      if (withinMap(moved)) showPoint(moved);
+      else {
+        draft.setLatLng(point);
+        showToast('Поставьте метку в пределах области карты.');
+      }
+    });
+  }
+  function startPicking() {
     stopPicking();
+    const version = selectionVersion;
+    point = undefined;
+    picking = true;
+    $('confirm-point').disabled = true;
+    $('selection').hidden = false;
+    $('selection-message').textContent = 'Определяем ваше местоположение…';
+    map.getContainer().style.cursor = 'crosshair';
+    $('map').scrollIntoView({block:'nearest'});
+    const manual = (message) => {
+      if (version === selectionVersion && !point) {
+        $('selection-message').textContent = message + ' Нажмите на нужное место на карте.';
+      }
+    };
+    if (!navigator.geolocation) { manual('Устройство не передаёт геопозицию.'); return; }
+    navigator.geolocation.getCurrentPosition(({coords}) => {
+      if (version !== selectionVersion || point) return;
+      const here = L.latLng(coords.latitude,coords.longitude);
+      if (!withinMap(here)) { manual('Вы сейчас за пределами области карты.'); return; }
+      map.setView(here,14);
+      showPoint(here,coords.accuracy);
+    }, () => manual('Геопозиция недоступна.'), {enableHighAccuracy:true,maximumAge:0,timeout:10000});
+  }
+  function confirmPoint() {
+    if (!point) return;
     form.reset();
     $('form-error').hidden = true;
+    $('report-coordinates').textContent = 'Координаты: ' + coordinates(point.lat,point.lng);
     if (currentLake && map.distance(point,[currentLake.lat,currentLake.lon]) < 10000) {
       form.elements.lake.value = currentLake.name;
     }
@@ -320,6 +406,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     $('map-load').remove();
     map = L.map('map',{maxBounds:bounds,maxBoundsViscosity:.85,minZoom:6}).fitBounds(bounds);
+    map.attributionControl.setPrefix('<a href="https://leafletjs.com/">Leaflet</a>');
     const tiles = L.tileLayer('https://tile.opentopomap.org/{z}/{x}/{y}.png',{
       maxZoom:19, maxNativeZoom:17, attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>, SRTM · <a href="https://opentopomap.org/about#verwendung">OpenTopoMap</a> (CC BY-SA)'
     }).addTo(map);
@@ -332,7 +419,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     tiles.on('tileload', () => { tileErrors = 0; $('map-message').hidden = true; });
     layer = L.layerGroup().addTo(map);
-    map.on('click', (event) => { if (picking) selectPoint(event.latlng); });
+    map.on('click', (event) => { if (picking) showPoint(event.latlng); });
   }
   async function signIn() {
     if (demo) { $('account').textContent = 'Демо · данные на устройстве'; return; }
@@ -343,19 +430,51 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!data) return;
     $('account').textContent = 'Проверяем вход…';
     try {
-      token = (await api('auth',{initData:data})).token;
+      const session = await api('auth',{initData:data});
+      token = session.token;
+      $('admin-open').hidden = !session.admin;
       $('account').textContent = 'Вход через MAX';
     } catch (error) {
       $('account').textContent = 'Гость';
       showToast(error.message);
     }
   }
+  async function heartbeat() {
+    if (!token || document.hidden) return;
+    try { await api('presence',{}); } catch { /* The next visible update retries. */ }
+  }
+  async function loadAdmin() {
+    if (!$('admin').open || adminPending || document.hidden) return;
+    adminPending = true;
+    const errorEl = $('admin-error');
+    try {
+      const stats = await api('admin/stats');
+      $('user-total').textContent = stats.total;
+      $('user-online').textContent = stats.online.length;
+      const list = $('admin-users');
+      list.replaceChildren();
+      if (!stats.online.length) list.append(node('li','Сейчас никто не онлайн.','notice'));
+      for (const user of stats.online) {
+        const row = node('li',user.name);
+        row.append(node('small',user.username ? '@' + user.username : 'MAX ID ' + user.id));
+        list.append(row);
+      }
+      errorEl.hidden = true;
+    } catch (error) {
+      errorEl.textContent = error.message;
+      errorEl.hidden = false;
+    } finally { adminPending = false; }
+  }
 
   initMap();
   refresh();
   signIn();
-  if (!demo) setInterval(refresh,20000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  if (!demo) setInterval(() => { refresh(); heartbeat(); loadAdmin(); },20000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { refresh(); heartbeat(); loadAdmin(); }
+  });
+  $('admin-open').onclick = () => { $('admin').showModal(); loadAdmin(); };
+  $('admin-close').onclick = () => $('admin').close();
   $('filters').onclick = (event) => {
     const button = event.target.closest('button');
     if (!button) return;
@@ -374,22 +493,19 @@ document.addEventListener('DOMContentLoaded', () => {
   $('add').onclick = () => {
     if (!demo && !token) { showToast('Чтобы поставить метку, откройте приложение через бота MAX.'); return; }
     if (!map) { showToast('Дождитесь загрузки карты.'); return; }
-    picking = true;
-    $('selection').hidden = false;
-    map.getContainer().style.cursor = 'crosshair';
-    $('map').scrollIntoView({block:'nearest'});
+    if (!picking) startPicking();
   };
   $('cancel-point').onclick = stopPicking;
+  $('confirm-point').onclick = confirmPoint;
   $('cancel-form').onclick = () => dialog.close();
   form.onsubmit = async (event) => {
     event.preventDefault();
     const data = new FormData(form);
-    const report = {lake:data.get('lake').trim(),status:data.get('status'),note:data.get('note').trim(),lat:point.lat,lon:point.lng};
+    const report = {lake:data.get('lake').trim() || 'Точка рыбалки',status:data.get('status'),note:data.get('note').trim(),lat:point.lat,lon:point.lng};
     const errorEl = $('form-error');
     errorEl.hidden=true;
     $('publish').disabled=true;
     try {
-      if (!report.lake) throw Error('Введите название озера.');
       if (demo) {
         localDemo.push({...report,id:String(Date.now()),expires:now()+18000});
         saveDemo();
@@ -399,6 +515,7 @@ document.addEventListener('DOMContentLoaded', () => {
         render();
       }
       dialog.close();
+      stopPicking();
       showToast(demo ? 'Демо-метка добавлена на этом устройстве.' : 'Метка опубликована на 5 часов.');
       refresh();
     } catch(error) {
