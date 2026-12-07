@@ -13,9 +13,10 @@ import sqlite3
 import sys
 from threading import Lock, Thread
 import time
-from urllib.parse import parse_qsl, parse_qs
+from urllib.parse import parse_qsl, parse_qs, urlencode
 from wsgiref.simple_server import make_server
 
+import legal
 import max_chat
 import news
 
@@ -78,7 +79,7 @@ def database():
             event_key TEXT PRIMARY KEY, sent_at INTEGER NOT NULL
         );
     """)
-    conn.executescript(news.SCHEMA)
+    conn.executescript(news.SCHEMA + legal.SCHEMA)
     return conn
 
 
@@ -144,7 +145,7 @@ def session_author(conn, environ, now):
             "WHERE s.token_hash = ? AND s.expires > ?",
             (hashlib.sha256(token.encode()).hexdigest(), now),
         ).fetchone()
-        if session:
+        if session and not legal.missing(conn, session["author"]):
             return session["author"]
     raise ApiError("401 Unauthorized", "Для этого действия откройте приложение заново в MAX.")
 
@@ -271,22 +272,42 @@ def max_webhook(environ, now):
                 )
                 if action == "stop" or not conn.execute("SELECT active FROM bot_users WHERE id = ?", (user_id,)).fetchone()[0]:
                     return
+            elif action == "legal":
+                document, callback_id = value
+                missing = legal.missing(conn, user_id)
+                if missing and missing[0] == document:
+                    legal.accept(conn, user_id, document, now, "max_chat")
+            elif action == "revoke":
+                conn.execute("UPDATE legal_acceptances SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (now, user_id))
+                conn.execute("DELETE FROM sessions WHERE author = ?", (user_id,))
+                conn.execute("UPDATE bot_users SET active = 0, event_at = MAX(event_at, ?) WHERE id = ?", (timestamp, user_id))
+                reply = "Согласие отозвано. Вход и рассылка отключены. Карту можно смотреть без входа."
             elif action == "contact":
-                if not valid_bot_contact(value, user_id):
+                if legal.missing(conn, user_id) or not valid_bot_contact(value, user_id):
                     return
                 conn.execute("INSERT OR IGNORE INTO verified_contacts VALUES (?, ?)", (user_id, now))
                 verified = True
             elif action == "profile":
-                if re.fullmatch(r"https://max\.ru/u/[A-Za-z0-9_-]{1,256}", value) or value == "remove":
+                if value != "remove" and legal.missing(conn, user_id):
+                    reply = "Сначала отправь /start и прими документы."
+                elif re.fullmatch(r"https://max\.ru/u/[A-Za-z0-9_-]{1,256}", value) or value == "remove":
                     saved = conn.execute("UPDATE bot_users SET profile_url = ? WHERE id = ?",
                                          ("" if value == "remove" else value, user_id)).rowcount
                     reply = ("Ссылка удалена." if value == "remove" else "Ссылка сохранена для администратора.") if saved else "Сначала запусти бота кнопкой «Старт»."
                 else:
                     reply = ("Пришли /profile и свою ссылку вида https://max.ru/u/… . "
                              "Чтобы удалить ссылку, отправь /profile remove.")
+            missing = legal.missing(conn, user_id)
+        if action == "legal":
+            try:
+                max_chat.max_request(BOT_TOKEN, "POST", "/answers?" + urlencode({"callback_id": callback_id}), {"notification":"Шаг сохранён."})
+            except max_chat.MAX_API_ERRORS:
+                pass  # The response below also shows the next step.
         try:
-            if action == "profile":
+            if action in ("profile", "revoke"):
                 max_chat.send_message(BOT_TOKEN, user_id, reply)
+            elif missing:
+                max_chat.send_legal_prompt(BOT_TOKEN, user_id, missing[0])
             else:
                 max_chat.send_welcome(BOT_TOKEN, user_id, verified, confirmed=action == "contact")
         except max_chat.MAX_API_ERRORS as exc:
@@ -371,10 +392,20 @@ def application(environ, start_response):
             ("Referrer-Policy", "strict-origin-when-cross-origin"),
         ])
         return [body]
-    if path == "/assets/klev-urala-icon.png" and method == "GET":
-        body = (ROOT / "assets" / "klev-urala-icon.png").read_bytes()
+    if path[1:] in legal.TITLES and method == "GET":
+        body = legal.page(path[1:])
         start_response("200 OK", [
-            ("Content-Type", "image/png"),
+            ("Content-Type", "text/html; charset=utf-8"),
+            ("Cache-Control", "no-store"),
+            ("Content-Length", str(len(body))),
+            ("X-Content-Type-Options", "nosniff"),
+        ])
+        return [body]
+    if path in ("/assets/klev-urala-icon.png", "/assets/fermer-uelgi.webp", "/assets/fermer-uelgi.png") and method == "GET":
+        body = (ROOT / path[1:]).read_bytes()
+        content_type = "image/webp" if path.endswith(".webp") else "image/png"
+        start_response("200 OK", [
+            ("Content-Type", content_type),
             ("Content-Length", str(len(body))),
             ("Cache-Control", "public, max-age=86400"),
             ("X-Content-Type-Options", "nosniff"),
@@ -410,6 +441,15 @@ def application(environ, start_response):
             author, name, username = validate_max(raw, now)
             token = secrets.token_urlsafe(32)
             with closing(database()) as conn, conn:
+                missing = legal.missing(conn, author)
+                decisions = data.get("legal")
+                if isinstance(decisions, dict) and decisions.get("version") == legal.VERSION:
+                    for document in missing:
+                        if decisions.get(document) is True:
+                            legal.accept(conn, author, document, now, "mini_app")
+                    missing = legal.missing(conn, author)
+                if missing:
+                    return json_result(start_response, "200 OK", {"legalRequired": missing, "legalVersion": legal.VERSION})
                 contact_verified = conn.execute("SELECT 1 FROM verified_contacts WHERE author = ?", (author,)).fetchone()
                 if contact_verified is None:
                     if "contact" not in data:

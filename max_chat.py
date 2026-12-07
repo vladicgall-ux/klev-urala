@@ -10,6 +10,8 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
+import legal
+
 API_HOST = "platform-api2.max.ru"
 WEBHOOK_PATH = "/api/max/webhook"
 DEFAULT_BOT_USERNAME = "se14080601_1_bot"
@@ -87,7 +89,7 @@ def register_webhook(app_url_value, bot_token, secret):
         try:
             max_request(bot_token, "POST", "/subscriptions", {
                 "url": app_url_value + WEBHOOK_PATH,
-                "update_types": ["bot_started", "bot_stopped", "message_created"],
+                "update_types": ["bot_started", "bot_stopped", "message_created", "message_callback"],
                 "secret": secret,
             })
             print("MAX: вебхук приветствия подключён.", flush=True)
@@ -127,6 +129,14 @@ def chat_event(update):
         user = update.get("user")
         action = "start" if event == "bot_started" else "stop"
         message_id = None
+    elif event == "message_callback":
+        callback = update.get("callback")
+        if not isinstance(callback, dict):
+            return None
+        user, payload, message_id = (callback.get(key) for key in ("user", "payload", "callback_id"))
+        if not isinstance(payload, str) or payload not in {f"legal:{document}:{legal.VERSION}" for document in legal.DOCUMENTS} or not isinstance(message_id, str) or not message_id:
+            return None
+        action, value = "legal", (payload.split(":")[1], message_id)
     elif event == "message_created":
         message = update.get("message")
         if not isinstance(message, dict):
@@ -146,7 +156,7 @@ def chat_event(update):
         elif isinstance(command, str) and command.strip():
             args = command.strip().split(maxsplit=1)
             action = args[0].split("@", 1)[0].lower().removeprefix("/")
-            if not args[0].startswith("/") or action not in ("start", "profile"):
+            if not args[0].startswith("/") or action not in ("start", "profile", "revoke"):
                 return None
             value = args[1] if len(args) == 2 else ""
         else:
@@ -167,6 +177,24 @@ def send_message(bot_token, user_id, message, attachments=()):
     if attachments:
         payload["attachments"] = list(attachments)
     max_request(bot_token, "POST", "/messages?" + urlencode({"user_id": user_id}), payload)
+
+
+def send_legal_prompt(bot_token, user_id, document):
+    public_url = app_url()
+    if not public_url:
+        send_message(bot_token, user_id, f"Открой карту, чтобы прочитать и принять документы: {bot_link(bot_token)}?startapp")
+        return
+    if document == "terms":
+        message = WELCOME + "\n\nПрочитай пользовательское соглашение и подтверди, что принимаешь его."
+        links = [("Соглашение", "/terms")]
+        label = "Принимаю условия"
+    else:
+        message = "Ознакомься с политикой обработки данных и отдельно прочитай согласие."
+        links = [("Политика", "/privacy"), ("Текст согласия", "/consent")]
+        label = "Даю согласие"
+    rows = [[{"type": "link", "text": name, "url": public_url + path} for name, path in links]]
+    rows.append([{"type": "callback", "text": label, "payload": f"legal:{document}:{legal.VERSION}"}])
+    send_message(bot_token, user_id, message, [{"type": "inline_keyboard", "payload": {"buttons": rows}}])
 
 
 def send_welcome(bot_token, user_id, verified, confirmed=False):
