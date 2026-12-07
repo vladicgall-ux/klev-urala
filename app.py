@@ -4,7 +4,6 @@ from functools import lru_cache
 import gzip
 import hashlib
 import hmac
-import http.client
 import json
 import os
 from pathlib import Path
@@ -18,6 +17,7 @@ from urllib.parse import parse_qsl, parse_qs
 from wsgiref.simple_server import make_server
 
 import max_chat
+import news
 
 ROOT = Path(__file__).resolve().parent
 DATABASE = Path(os.environ.get("FISH_DB", ROOT / "data" / "markers.sqlite3"))
@@ -70,10 +70,15 @@ def database():
         );
         CREATE INDEX IF NOT EXISTS comments_marker ON comments(marker_id, id);
         CREATE INDEX IF NOT EXISTS comments_author ON comments(author, created);
+        CREATE TABLE IF NOT EXISTS bot_users (
+            id INTEGER PRIMARY KEY, name TEXT NOT NULL, joined INTEGER NOT NULL,
+            event_at INTEGER NOT NULL, active INTEGER NOT NULL, profile_url TEXT NOT NULL DEFAULT ''
+        );
         CREATE TABLE IF NOT EXISTS welcome_deliveries (
             event_key TEXT PRIMARY KEY, sent_at INTEGER NOT NULL
         );
     """)
+    conn.executescript(news.SCHEMA)
     return conn
 
 
@@ -152,10 +157,10 @@ def record_presence(conn, author, now):
     )
 
 
-def request_json(environ):
+def request_json(environ, max_size=16384):
     try:
         size = int(environ.get("CONTENT_LENGTH") or "0")
-        if not 0 < size <= 16384:
+        if not 0 < size <= max_size:
             raise ValueError
         if environ.get("CONTENT_TYPE", "").split(";")[0] != "application/json":
             raise ValueError
@@ -229,25 +234,73 @@ def webhook_secret():
     return hmac.new(BOT_TOKEN.encode(), b"klev-urala:max-webhook:v1", "sha256").hexdigest()
 
 
+def valid_bot_contact(contact, user_id):
+    if not isinstance(contact, dict):
+        return False
+    card, signature, profile = (contact.get(field) for field in ("vcf_info", "hash", "max_info"))
+    if (not isinstance(profile, dict) or type(profile.get("user_id")) is not int or profile["user_id"] != user_id
+            or not isinstance(card, str) or not re.search(r"^TEL(?:;[^:\r\n]+)?:\+?[0-9]{7,15}\r?$", card, re.M | re.I)
+            or not isinstance(signature, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", signature)):
+        return False
+    expected = hmac.new(BOT_TOKEN.encode(), card.encode(), "sha256").hexdigest()
+    return hmac.compare_digest(expected, signature.lower())
+
+
 def max_webhook(environ, now):
     supplied = environ.get("HTTP_X_MAX_BOT_API_SECRET", "")
     if not BOT_TOKEN or not hmac.compare_digest(supplied.encode(), webhook_secret().encode()):
         raise ApiError("403 Forbidden", "Запрос вебхука отклонён.")
-    event = max_chat.welcome_event(request_json(environ))
+    event = max_chat.chat_event(request_json(environ))
     if event is None:
         return
-    user_id, event_key = event
-    with WELCOME_LOCK, closing(database()) as conn, conn:
-        if conn.execute("SELECT 1 FROM welcome_deliveries WHERE event_key = ?", (event_key,)).fetchone():
-            return
+    user, action, value, timestamp, event_key = event
+    user_id = user["user_id"]
+    name = " ".join(filter(None, (profile_text(user.get("first_name")), profile_text(user.get("last_name")))))
+    with WELCOME_LOCK:
+        with closing(database()) as conn, conn:
+            if conn.execute("SELECT 1 FROM welcome_deliveries WHERE event_key = ?", (event_key,)).fetchone():
+                return
+            verified = conn.execute("SELECT 1 FROM verified_contacts WHERE author = ?", (user_id,)).fetchone() is not None
+            if action in ("start", "stop"):
+                conn.execute(
+                    "INSERT INTO bot_users (id, name, joined, event_at, active) VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET name = excluded.name, event_at = excluded.event_at, "
+                    "joined = CASE WHEN bot_users.joined = 0 THEN excluded.joined ELSE bot_users.joined END, "
+                    "active = excluded.active WHERE excluded.event_at >= bot_users.event_at",
+                    (user_id, name or "Пользователь MAX", now if action == "start" else 0, timestamp, action == "start"),
+                )
+                if action == "stop" or not conn.execute("SELECT active FROM bot_users WHERE id = ?", (user_id,)).fetchone()[0]:
+                    return
+            elif action == "contact":
+                if not valid_bot_contact(value, user_id):
+                    return
+                conn.execute("INSERT OR IGNORE INTO verified_contacts VALUES (?, ?)", (user_id, now))
+                verified = True
+            elif action == "profile":
+                if re.fullmatch(r"https://max\.ru/u/[A-Za-z0-9_-]{1,256}", value) or value == "remove":
+                    saved = conn.execute("UPDATE bot_users SET profile_url = ? WHERE id = ?",
+                                         ("" if value == "remove" else value, user_id)).rowcount
+                    reply = ("Ссылка удалена." if value == "remove" else "Ссылка сохранена для администратора.") if saved else "Сначала запусти бота кнопкой «Старт»."
+                else:
+                    reply = ("Пришли /profile и свою ссылку вида https://max.ru/u/… . "
+                             "Чтобы удалить ссылку, отправь /profile remove.")
         try:
-            max_chat.send_welcome(BOT_TOKEN, user_id)
-        except (max_chat.MaxApiError, OSError, ValueError, http.client.HTTPException) as exc:
+            if action == "profile":
+                max_chat.send_message(BOT_TOKEN, user_id, reply)
+            else:
+                max_chat.send_welcome(BOT_TOKEN, user_id, verified, confirmed=action == "contact")
+        except max_chat.MAX_API_ERRORS as exc:
             detail = str(exc) if isinstance(exc, max_chat.MaxApiError) else type(exc).__name__
-            print(f"MAX: приветствие не отправлено ({detail}).", flush=True)
+            print(f"MAX: сообщение бота не отправлено ({detail}).", flush=True)
             raise ApiError("503 Service Unavailable", "MAX временно недоступен.") from None
-        conn.execute("DELETE FROM welcome_deliveries WHERE sent_at < ?", (now - 86400,))
-        conn.execute("INSERT INTO welcome_deliveries VALUES (?, ?)", (event_key, now))
+        with closing(database()) as conn, conn:
+            conn.execute("DELETE FROM welcome_deliveries WHERE sent_at < ?", (now - 86400,))
+            conn.execute("INSERT OR IGNORE INTO welcome_deliveries VALUES (?, ?)", (event_key, now))
+
+
+def require_admin(conn, environ, now):
+    if str(session_author(conn, environ, now)) not in ADMIN_IDS:
+        raise ApiError("403 Forbidden", "Этот раздел доступен администратору.")
 
 
 def visible_marker(conn, marker_id, now):
@@ -381,18 +434,42 @@ def application(environ, start_response):
 
         if path == "/api/admin/stats" and method == "GET":
             with closing(database()) as conn, conn:
-                author = session_author(conn, environ, now)
-                if str(author) not in ADMIN_IDS:
-                    raise ApiError("403 Forbidden", "Этот раздел доступен администратору.")
-                rows = conn.execute(
-                    "SELECT CAST(id AS TEXT) AS id, name, username, last_seen FROM users "
-                    "WHERE last_seen > ? ORDER BY last_seen DESC, id",
-                    (now - ONLINE_WINDOW,),
-                ).fetchall()
+                require_admin(conn, environ, now)
+                cutoff = now - ONLINE_WINDOW
                 total = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+                online = conn.execute("SELECT COUNT(*) FROM users WHERE last_seen > ?", (cutoff,)).fetchone()[0]
+                subscribers = conn.execute("SELECT COUNT(*) FROM bot_users WHERE active = 1").fetchone()[0]
+                result = {"total": total, "online": online, "subscribers": subscribers, "news": news.latest(conn)}
+            return json_result(start_response, "200 OK", result)
+
+        if path == "/api/admin/users" and method == "GET":
+            before = parse_qs(environ.get("QUERY_STRING", "")).get("before", [""])[0]
+            if before and (not re.fullmatch(r"[1-9][0-9]{0,18}", before) or int(before) >= 2**63):
+                raise ApiError("400 Bad Request", "Некорректная страница пользователей.")
+            with closing(database()) as conn, conn:
+                require_admin(conn, environ, now)
+                rows = conn.execute(
+                    "WITH members AS (SELECT id FROM bot_users WHERE joined > 0 UNION SELECT id FROM users) "
+                    "SELECT CAST(m.id AS TEXT) AS id, COALESCE(b.name, u.name) AS name, "
+                    "COALESCE(NULLIF(b.joined, 0), u.joined) AS joined, b.active, COALESCE(b.profile_url, '') AS profile_url, "
+                    "v.author IS NOT NULL AS verified, COALESCE(u.last_seen > ?, 0) AS online "
+                    "FROM members m LEFT JOIN bot_users b ON b.id = m.id "
+                    "LEFT JOIN users u ON u.id = m.id LEFT JOIN verified_contacts v ON v.author = m.id "
+                    "WHERE (? IS NULL OR m.id < ?) ORDER BY m.id DESC LIMIT 51",
+                    (now - ONLINE_WINDOW, int(before) if before else None, int(before) if before else None),
+                ).fetchall()
             return json_result(start_response, "200 OK", {
-                "total": total, "online": [dict(row) for row in rows], "window": ONLINE_WINDOW,
+                "users": [dict(row) for row in rows[:50]], "next": rows[49]["id"] if len(rows) > 50 else None,
             })
+
+        if path == "/api/admin/news" and method == "POST":
+            with closing(database()) as conn, conn:
+                require_admin(conn, environ, now)
+                try:
+                    result = news.enqueue(conn, request_json(environ, news.REQUEST_LIMIT), now)
+                except ValueError as exc:
+                    raise ApiError("400 Bad Request", str(exc)) from None
+            return json_result(start_response, "202 Accepted", result)
 
         thread = re.fullmatch(r"/api/markers/([1-9][0-9]{0,17})/comments", path)
         if thread and method in ("GET", "POST"):
@@ -445,10 +522,16 @@ if __name__ == "__main__":
             raise SystemExit("Задайте MAX_BOT_TOKEN и MAX_APP_URL или DOMAIN.")
         registered = max_chat.register_webhook(public_url, BOT_TOKEN, webhook_secret())
         raise SystemExit(0 if registered else 1)
+    if sys.argv[1:] == ["--news-worker"]:
+        if not BOT_TOKEN:
+            raise SystemExit("Задайте MAX_BOT_TOKEN.")
+        news.run(database, BOT_TOKEN)
     configured_port = os.environ.get("PORT")
     host = "0.0.0.0" if configured_port else "127.0.0.1"
     with make_server(host, int(configured_port or "8000"), application) as server:
         print(f"http://{host}:{server.server_port}", flush=True)
+        if BOT_TOKEN:
+            Thread(target=news.run, args=(database, BOT_TOKEN), daemon=True).start()
         if public_url and BOT_TOKEN:
             Thread(target=max_chat.register_webhook, args=(public_url, BOT_TOKEN, webhook_secret()), daemon=True).start()
         elif not BOT_TOKEN:

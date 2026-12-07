@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 import re
+import secrets
 import ssl
 import time
 from functools import lru_cache
@@ -18,16 +19,15 @@ WELCOME = (
     "Привет! Это «Клёв Урала» 🎣\n\n"
     "Здесь рыбаки делятся свежими отметками с озёр Челябинской области. "
     "Заходи посмотреть, где клюёт, и спросить, на что берёт.\n\n"
-    "Нажми «Открыть карту». Смотреть можно сразу. "
-    "Чтобы ставить метки и писать комментарии, при первом входе нажми "
-    "«Поделиться номером» и подтверди передачу в MAX."
+    "Бот присылает новости «Клёва Урала». Остановить их можно в меню чата MAX."
 )
 
 
 class MaxApiError(Exception):
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, code=None):
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 MAX_API_ERRORS = (MaxApiError, OSError, ValueError, http.client.HTTPException)
@@ -47,13 +47,17 @@ def app_url():
     return url.rstrip("/")
 
 
-def max_request(bot_token, method, path, payload=None):
+def tls_context():
     context = ssl.create_default_context()
     context.load_verify_locations(cafile=MAX_ROOT_CA)
     ca_file = os.environ.get("MAX_CA_CERT_FILE")
     if ca_file:
         context.load_verify_locations(cafile=ca_file)
-    conn = http.client.HTTPSConnection(API_HOST, timeout=7, context=context)
+    return context
+
+
+def max_request(bot_token, method, path, payload=None):
+    conn = http.client.HTTPSConnection(API_HOST, timeout=7, context=tls_context())
     try:
         headers = {"Authorization": bot_token, "Accept": "application/json"}
         body = None
@@ -62,11 +66,16 @@ def max_request(bot_token, method, path, payload=None):
             headers["Content-Type"] = "application/json"
         conn.request(method, path, body=body, headers=headers)
         response = conn.getresponse()
+        raw = response.read(256 * 1024)
         if response.status >= 300:
-            raise MaxApiError(f"MAX API HTTP {response.status}", response.status)
-        data = json.loads(response.read(256 * 1024))
+            try:
+                code = json.loads(raw).get("code")
+            except (ValueError, AttributeError):
+                code = None
+            raise MaxApiError(f"MAX API HTTP {response.status}", response.status, code)
+        data = json.loads(raw)
         if not isinstance(data, dict) or data.get("success") is False:
-            raise MaxApiError("MAX API отклонил запрос.")
+            raise MaxApiError("MAX API отклонил запрос.", code=data.get("code") if isinstance(data, dict) else None)
         return data
     finally:
         conn.close()
@@ -78,7 +87,7 @@ def register_webhook(app_url_value, bot_token, secret):
         try:
             max_request(bot_token, "POST", "/subscriptions", {
                 "url": app_url_value + WEBHOOK_PATH,
-                "update_types": ["bot_started", "message_created"],
+                "update_types": ["bot_started", "bot_stopped", "message_created"],
                 "secret": secret,
             })
             print("MAX: вебхук приветствия подключён.", flush=True)
@@ -109,55 +118,108 @@ def bot_link(bot_token):
     return f"https://max.ru/{username}"
 
 
-def welcome_event(update):
+
+def chat_event(update):
     event = update.get("update_type")
     timestamp = update.get("timestamp")
-    if event == "bot_started":
+    value = None
+    if event in ("bot_started", "bot_stopped"):
         user = update.get("user")
-        identifier = user.get("user_id") if isinstance(user, dict) else None
-        key = f"start:{identifier}:{timestamp}"
+        action = "start" if event == "bot_started" else "stop"
+        message_id = None
     elif event == "message_created":
         message = update.get("message")
         if not isinstance(message, dict):
             return None
-        sender, target, body = (message.get(k) for k in ("sender", "recipient", "body"))
-        if not all(isinstance(item, dict) for item in (sender, target, body)):
+        user, target, body = (message.get(k) for k in ("sender", "recipient", "body"))
+        if not all(isinstance(item, dict) for item in (user, target, body)):
             return None
-        if sender.get("is_bot") or target.get("chat_type") != "dialog":
+        if target.get("chat_type") != "dialog":
             return None
+        message_id = body.get("mid")
+        attachments = body.get("attachments")
+        contact = next((item.get("payload") for item in attachments
+                        if isinstance(item, dict) and item.get("type") == "contact"), None) if isinstance(attachments, list) else None
         command = body.get("text")
-        if not isinstance(command, str) or not command.strip():
+        if contact is not None:
+            action, value = "contact", contact
+        elif isinstance(command, str) and command.strip():
+            args = command.strip().split(maxsplit=1)
+            action = args[0].split("@", 1)[0].lower().removeprefix("/")
+            if not args[0].startswith("/") or action not in ("start", "profile"):
+                return None
+            value = args[1] if len(args) == 2 else ""
+        else:
             return None
-        if command.strip().split()[0].split("@", 1)[0].lower() != "/start":
-            return None
-        identifier = sender.get("user_id")
-        key = f"message:{body.get('mid') or str(identifier) + ':' + str(timestamp)}"
     else:
         return None
-    if type(identifier) is not int or identifier <= 0 or type(timestamp) is not int:
+    if not isinstance(user, dict) or user.get("is_bot"):
         return None
-    return identifier, key
+    identifier = user.get("user_id")
+    if type(identifier) is not int or not 0 < identifier < 2**63 or type(timestamp) is not int or not 0 < timestamp < 2**63:
+        return None
+    key = f"{action}:{identifier}:{message_id or timestamp}"
+    return user, action, value, timestamp, key
 
 
-def send_welcome(bot_token, user_id):
-    query = urlencode({"user_id": user_id})
-    path = "/messages?" + query
+def send_message(bot_token, user_id, message, attachments=()):
+    payload = {"text": message}
+    if attachments:
+        payload["attachments"] = list(attachments)
+    max_request(bot_token, "POST", "/messages?" + urlencode({"user_id": user_id}), payload)
+
+
+def send_welcome(bot_token, user_id, verified, confirmed=False):
+    if not verified:
+        send_message(bot_token, user_id, WELCOME + (
+            "\n\nНажми «Поделиться номером», чтобы подтвердить аккаунт и открыть карту."
+        ), [{"type": "inline_keyboard", "payload": {"buttons": [[{
+            "type": "request_contact", "text": "Поделиться номером",
+        }]]}}])
+        return
+    message = "Номер подтверждён. Теперь можно ставить метки и писать комментарии." if confirmed else WELCOME
+    message += "\n\nЧтобы администратор мог открыть твой профиль, можешь отправить /profile и ссылку на профиль MAX."
+    link = bot_link(bot_token)
+    keyboard = {"type": "inline_keyboard", "payload": {"buttons": [[{
+        "type": "open_app", "text": "Открыть карту", "web_app": link,
+    }]]}}
     try:
-        identifier = bot_profile(bot_token).get("user_id")
-        if type(identifier) is not int or identifier <= 0:
-            raise MaxApiError("MAX не вернул ID бота.")
-    except MAX_API_ERRORS:
-        identifier = None
-    if identifier is not None:
-        keyboard = {"type": "inline_keyboard", "payload": {"buttons": [[{
-            "type": "open_app", "text": "Открыть карту", "contact_id": identifier,
-        }]]}}
+        send_message(bot_token, user_id, message, [keyboard])
+    except MaxApiError as exc:
+        if exc.status not in (400, 404, 422):
+            raise
+        send_message(bot_token, user_id, f"{message}\n\n{link}?startapp")
+
+
+UPLOAD_HOSTS = {"fu.oneme.ru", "omu.okcdn.ru"}
+
+
+def upload_file(bot_token, filename, content):
+    upload = max_request(bot_token, "POST", "/uploads?type=file")
+    target = upload.get("url")
+    boundary = secrets.token_hex(24)
+    body = (f'--{boundary}\r\nContent-Disposition: form-data; name="data"; filename="{filename}"\r\n'
+            'Content-Type: application/octet-stream\r\n\r\n').encode() + content + f"\r\n--{boundary}--\r\n".encode()
+    for _ in range(3):
+        parts = urlsplit(target if isinstance(target, str) else "")
+        if (parts.scheme != "https" or parts.hostname not in UPLOAD_HOSTS
+                or parts.username is not None or parts.port not in (None, 443) or parts.fragment):
+            raise MaxApiError("MAX вернул неподдерживаемый адрес загрузки.")
+        conn = http.client.HTTPSConnection(parts.hostname, timeout=20, context=tls_context())
         try:
-            max_request(bot_token, "POST", path, {"text": WELCOME, "attachments": [keyboard]})
-            return
-        except MaxApiError as exc:
-            if exc.status not in (400, 404, 422):
-                raise
-    message = WELCOME.replace("«Открыть карту»", "ссылку на карту ниже")
-    link = bot_link(bot_token) + "?startapp"
-    max_request(bot_token, "POST", path, {"text": f"{message}\n\n{link}"})
+            path = parts.path + ("?" + parts.query if parts.query else "")
+            conn.request("POST", path, body=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+            response = conn.getresponse()
+            if response.status in (307, 308):
+                target = response.getheader("Location")
+                continue
+            if response.status != 200:
+                raise MaxApiError(f"MAX: загрузка файла HTTP {response.status}.", response.status)
+            data = json.loads(response.read(256 * 1024))
+            token = data.get("token") if isinstance(data, dict) else None
+            if isinstance(token, str) and token:
+                return {"type": "file", "payload": {"token": token}}
+            raise MaxApiError("MAX не вернул токен файла.")
+        finally:
+            conn.close()
+    raise MaxApiError("MAX не завершил загрузку файла.")

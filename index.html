@@ -103,7 +103,12 @@ fieldset legend{font-weight:700;font-size:.9rem}
 .admin-metrics strong{display:block;color:var(--ink);font-size:1.55rem}
 .admin-users{display:grid;gap:6px;padding:0;list-style:none}
 .admin-users li{padding:7px 10px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
-.admin-users small{display:block;color:var(--muted)}
+.admin-users small{display:block;color:var(--muted);margin-top:5px}
+.admin-users summary{cursor:pointer;font-weight:700}
+.admin-users a{display:inline-block;margin-top:7px;color:var(--green)}
+.admin-news{margin:18px 0;padding-top:14px;border-top:1px solid var(--line)}
+.admin-news form{margin-top:9px}
+.admin-news input{width:100%}
 .thread-dialog{width:min(580px,calc(100% - 24px))}
 .thread-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .thread-header button{min-width:44px;min-height:44px;padding:4px}
@@ -190,12 +195,25 @@ fieldset legend{font-weight:700;font-size:.9rem}
 <dialog id="admin" aria-labelledby="admin-title">
   <h2 id="admin-title">Админ-панель</h2>
   <div class="admin-metrics">
-    <p><strong id="user-total">…</strong>Вошли через MAX</p>
+    <p><strong id="user-total">…</strong>Запустили бота</p>
     <p><strong id="user-online">…</strong>Сейчас онлайн</p>
   </div>
   <p class="notice">Онлайн — пользователи, активные за последнюю минуту.</p>
   <p id="admin-error" class="error" role="alert" hidden></p>
-  <ul id="admin-users" class="admin-users" aria-label="Пользователи онлайн"></ul>
+  <ul id="admin-users" class="admin-users" aria-label="Пользователи бота"></ul>
+  <button id="admin-more" class="soft" type="button" hidden>Ещё пользователи</button>
+  <section class="admin-news" aria-labelledby="admin-news-title">
+    <h3 id="admin-news-title">Опубликовать новость</h3>
+    <p class="notice">Бот отправит новость в личные чаты активных подписчиков.</p>
+    <form id="admin-news-form">
+      <label>Текст новости<textarea id="admin-news-text" rows="3" maxlength="3500" required></textarea></label>
+      <label>Файлы <input id="admin-news-files" type="file" multiple></label>
+      <small class="notice">До трёх файлов, всего до 5 МБ.</small>
+      <button id="admin-news-send" class="primary" type="submit">Опубликовать в боте</button>
+    </form>
+    <p id="admin-news-error" class="error" role="alert" hidden></p>
+    <p id="admin-news-status" class="notice" role="status"></p>
+  </section>
   <div class="actions"><button id="admin-close" class="soft" type="button">Закрыть</button></div>
 </dialog>
 <dialog id="thread" class="thread-dialog" aria-labelledby="thread-title">
@@ -622,28 +640,100 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!token || document.hidden) return;
     try { await api('presence',{}); } catch { /* The next visible update retries. */ }
   }
+  let adminBefore = null;
+  let newsRequest = null;
+  function showNewsStatus(info) {
+    $('admin-news-status').textContent = info
+      ? `Получателей: ${info.total}. Доставлено: ${info.sent}. В очереди: ${info.pending}. Не подтверждено: ${info.failed}.`
+      : '';
+  }
   async function loadAdmin() {
     if (!$('admin').open || adminPending || document.hidden) return;
     adminPending = true;
     const errorEl = $('admin-error');
     try {
       const stats = await api('admin/stats');
-      $('user-total').textContent = stats.total;
-      $('user-online').textContent = stats.online.length;
-      const list = $('admin-users');
-      list.replaceChildren();
-      if (!stats.online.length) list.append(node('li','Сейчас никто не онлайн.','notice'));
-      for (const user of stats.online) {
-        const row = node('li',user.name);
-        row.append(node('small',user.username ? '@' + user.username : 'MAX ID ' + user.id));
-        list.append(row);
-      }
+      $('user-total').textContent = stats.subscribers;
+      $('user-online').textContent = stats.online;
+      showNewsStatus(stats.news);
       errorEl.hidden = true;
     } catch (error) {
       errorEl.textContent = error.message;
       errorEl.hidden = false;
     } finally { adminPending = false; }
   }
+  async function loadAdminUsers(replace) {
+    const more = $('admin-more');
+    const list = $('admin-users');
+    more.disabled = true;
+    try {
+      const suffix = replace || !adminBefore ? '' : '?before=' + encodeURIComponent(adminBefore);
+      const data = await api('admin/users' + suffix);
+      if (replace) list.replaceChildren();
+      if (replace && !data.users.length) list.append(node('li','Пока нет пользователей.','notice'));
+      for (const user of data.users) {
+        const row = node('li');
+        const details = node('details');
+        details.append(node('summary',user.name));
+        details.append(node('small',`MAX ID ${user.id} · ${user.verified ? 'Номер подтверждён' : 'Номер не подтверждён'}`));
+        const botStatus = user.active === null ? 'Запуск бота не зарегистрирован' : user.active ? 'Бот запущен' : 'Бот остановлен';
+        const joinDate = new Date(user.joined * 1000).toLocaleDateString('ru-RU',{timeZone:'Asia/Yekaterinburg'});
+        details.append(node('small', `${botStatus} · В списке с ${joinDate}${user.online ? ' · Онлайн' : ''}`));
+        if (user.profile_url) {
+          const link = node('a','Открыть профиль в MAX');
+          link.href = user.profile_url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          details.append(link);
+        } else {
+          details.append(node('small','Ссылкой на профиль пользователь пока не поделился.'));
+        }
+        row.append(details);
+        list.append(row);
+      }
+      adminBefore = data.next;
+      more.hidden = !adminBefore;
+    } catch (error) {
+      $('admin-error').textContent = error.message;
+      $('admin-error').hidden = false;
+    } finally { more.disabled = false; }
+  }
+  $('admin-more').onclick = () => loadAdminUsers(false);
+  $('admin-news-form').oninput = () => { newsRequest = null; };
+  $('admin-news-form').onsubmit = async (event) => {
+    event.preventDefault();
+    const button = $('admin-news-send');
+    const errorEl = $('admin-news-error');
+    const body = $('admin-news-text');
+    const input = $('admin-news-files');
+    const files = Array.from(input.files);
+    errorEl.hidden = true;
+    if (files.length > 3 || files.some(file => !file.size) || files.reduce((total,file)=>total+file.size,0) > 5*1024*1024) {
+      errorEl.textContent = 'Прикрепите до трёх непустых файлов общим размером до 5 МБ.';
+      errorEl.hidden = false;
+      return;
+    }
+    const message = body.value;
+    const requestId = newsRequest ||= crypto.randomUUID();
+    button.disabled = body.disabled = input.disabled = true;
+    try {
+      const attachments = await Promise.all(files.map(file => new Promise((resolve,reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({name:file.name,data:reader.result.split(',',2)[1]});
+        reader.onerror = () => reject(Error('Не удалось прочитать файл.'));
+        reader.readAsDataURL(file);
+      })));
+      const info = await api('admin/news',{id:requestId,text:message,files:attachments});
+      event.target.reset();
+      newsRequest = null;
+      showNewsStatus(info);
+    } catch (error) {
+      errorEl.textContent = error.message;
+      errorEl.hidden = false;
+    } finally {
+      button.disabled = body.disabled = input.disabled = false;
+    }
+  };
   function setReply(message) {
     replyTo = message;
     $('thread-reply').hidden = !message;
@@ -788,7 +878,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) { refresh(); heartbeat(); loadAdmin(); loadComments(); }
   });
-  $('admin-open').onclick = () => { $('admin').showModal(); loadAdmin(); };
+  $('admin-open').onclick = () => { $('admin').showModal(); loadAdmin(); loadAdminUsers(true); };
   $('admin-close').onclick = () => $('admin').close();
   $('filters').onclick = (event) => {
     const button = event.target.closest('button');
