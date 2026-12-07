@@ -26,6 +26,11 @@ CREATE TABLE IF NOT EXISTS comment_notifications (
     comment_id INTEGER PRIMARY KEY REFERENCES comments(id) ON DELETE CASCADE,
     user_id INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS comment_message_links (
+    message_id TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
+    comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS comment_message_links_comment ON comment_message_links(comment_id);
 """
 
 
@@ -85,22 +90,22 @@ def send(bot_token, user_id, message, attachments=()):
     for delay in (0, 1, 3, 7):
         time.sleep(delay)
         try:
-            max_chat.send_message(bot_token, user_id, message, attachments)
-            return "sent"
+            return max_chat.send_message(bot_token, user_id, message, attachments)
         except max_chat.MaxApiError as exc:
             if exc.status != 429 and exc.code != "attachment.not.ready":
-                return "failed"
+                return None
         except max_chat.MAX_API_ERRORS:
             # The remote API may have accepted the message before the connection failed.
-            return "failed"
-    return "failed"
+            return None
+    return None
 
 
 def send_part(bot_token, delivery):
     attachments = json.loads(delivery["attachments"])
     part = delivery["part"]
     message = delivery["body"] if part == 0 else "Файл к новости"
-    return send(bot_token, delivery["user_id"], message, attachments[part:part + 1])
+    sent = send(bot_token, delivery["user_id"], message, attachments[part:part + 1])
+    return "sent" if sent is not None else "failed"
 
 
 def deliver_comment(database, bot_token):
@@ -122,8 +127,21 @@ def deliver_comment(database, bot_token):
     if delivery["active"] and delivery["expires"] > time.time():
         title = "Вам ответили на комментарий" if delivery["reply_to"] else "Новый комментарий к вашей метке"
         message = f"{title} · {delivery['lake']}\n\n{delivery['display_name']}: {delivery['text']}"
-        if send(bot_token, delivery["user_id"], message) == "failed":
+        message += "\n\nЧтобы ответить на карте, выберите «Ответить» у этого сообщения в MAX."
+        sent = send(bot_token, delivery["user_id"], message)
+        if sent is None:
             print("MAX: уведомление о комментарии не доставлено.", flush=True)
+        else:
+            sent_message = sent.get("message")
+            body = sent_message.get("body") if isinstance(sent_message, dict) else None
+            message_id = body.get("mid") if isinstance(body, dict) else None
+            if isinstance(message_id, str) and message_id:
+                with closing(database()) as conn, conn:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO comment_message_links "
+                        "SELECT ?, ?, id FROM comments WHERE id = ?",
+                        (message_id, delivery["user_id"], delivery["comment_id"]),
+                    )
     return True
 
 

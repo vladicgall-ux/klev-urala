@@ -247,6 +247,36 @@ def valid_bot_contact(contact, user_id):
     return hmac.compare_digest(expected, signature.lower())
 
 
+def publish_chat_reply(user_id, value, event_key, now):
+    quoted_id, message = value
+    try:
+        with closing(database()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM welcome_deliveries WHERE event_key = ?", (event_key,)).fetchone():
+                return
+            parent = conn.execute(
+                "SELECT c.id, c.marker_id FROM comment_message_links l "
+                "JOIN comments c ON c.id = l.comment_id WHERE l.message_id = ? AND l.user_id = ?",
+                (quoted_id, user_id),
+            ).fetchone()
+            if parent is None:
+                return
+            if legal.missing(conn, user_id) or not conn.execute(
+                "SELECT 1 FROM verified_contacts WHERE author = ?", (user_id,),
+            ).fetchone():
+                raise ApiError("401 Unauthorized", "Сначала нажмите «Старт», примите документы и подтвердите номер.")
+            marker = visible_marker(conn, parent["marker_id"], now)
+            add_comment(conn, parent["marker_id"], marker, user_id, message, parent["id"], now)
+            conn.execute("INSERT INTO welcome_deliveries VALUES (?, ?)", (event_key, now))
+        reply = "Ответ опубликован под меткой на карте."
+    except ApiError as exc:
+        reply = exc.args[1]
+    try:
+        max_chat.send_message(BOT_TOKEN, user_id, reply)
+    except max_chat.MAX_API_ERRORS:
+        print("MAX: подтверждение ответа не отправлено.", flush=True)
+
+
 def max_webhook(environ, now):
     supplied = environ.get("HTTP_X_MAX_BOT_API_SECRET", "")
     if not BOT_TOKEN or not hmac.compare_digest(supplied.encode(), webhook_secret().encode()):
@@ -256,6 +286,9 @@ def max_webhook(environ, now):
         return
     user, action, value, timestamp, event_key = event
     user_id = user["user_id"]
+    if action == "comment_reply":
+        publish_chat_reply(user_id, value, event_key, now)
+        return
     name = " ".join(filter(None, (profile_text(user.get("first_name")), profile_text(user.get("last_name")))))
     with WELCOME_LOCK:
         with closing(database()) as conn, conn:
@@ -350,8 +383,11 @@ def marker_comments(conn, environ, method, marker_id, now):
                           "more": len(rows) > 50, "expires": marker["expires"]}
     author = session_author(conn, environ, now)
     data = request_json(environ)
-    message = data.get("text")
-    reply = data.get("reply_to")
+    posted = add_comment(conn, marker_id, marker, author, data.get("text"), data.get("reply_to"), now)
+    return "201 Created", {"comment": posted}
+
+
+def add_comment(conn, marker_id, marker, author, message, reply, now):
     if not isinstance(message, str) or not 1 <= len(message.strip()) <= 500:
         raise ApiError("400 Bad Request", "Введите комментарий от 1 до 500 символов.")
     try:
@@ -382,11 +418,11 @@ def marker_comments(conn, environ, method, marker_id, now):
     if recipient != author:
         conn.execute("INSERT INTO comment_notifications (comment_id, user_id) VALUES (?, ?)",
                      (cursor.lastrowid, recipient))
-    return "201 Created", {"comment": {
+    return {
         "id": cursor.lastrowid, "display_name": display_name, "text": message, "created": now,
         "reply_to": reply, "reply_name": parent["display_name"] if parent else None,
         "reply_text": parent["text"] if parent else None,
-    }}
+    }
 
 
 def application(environ, start_response):

@@ -151,14 +151,20 @@ def chat_event(update):
         contact = next((item.get("payload") for item in attachments
                         if isinstance(item, dict) and item.get("type") == "contact"), None) if isinstance(attachments, list) else None
         command = body.get("text")
+        link = message.get("link")
+        linked_body = link.get("message") if isinstance(link, dict) and link.get("type") == "reply" else None
+        quoted_id = linked_body.get("mid") if isinstance(linked_body, dict) else None
         if contact is not None:
             action, value = "contact", contact
         elif isinstance(command, str) and command.strip():
             args = command.strip().split(maxsplit=1)
             action = args[0].split("@", 1)[0].lower().removeprefix("/")
-            if not args[0].startswith("/") or action not in ("start", "profile", "revoke"):
+            if args[0].startswith("/") and action in ("start", "profile", "revoke"):
+                value = args[1] if len(args) == 2 else ""
+            elif isinstance(quoted_id, str) and quoted_id and isinstance(message_id, str) and message_id:
+                action, value = "comment_reply", (quoted_id, command)
+            else:
                 return None
-            value = args[1] if len(args) == 2 else ""
         else:
             return None
     else:
@@ -176,7 +182,7 @@ def send_message(bot_token, user_id, message, attachments=()):
     payload = {"text": message}
     if attachments:
         payload["attachments"] = list(attachments)
-    max_request(bot_token, "POST", "/messages?" + urlencode({"user_id": user_id}), payload)
+    return max_request(bot_token, "POST", "/messages?" + urlencode({"user_id": user_id}), payload)
 
 
 def send_legal_prompt(bot_token, user_id, document):
