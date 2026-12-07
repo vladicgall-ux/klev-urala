@@ -96,7 +96,7 @@ def bot_profile(bot_token):
     return max_request(bot_token, "GET", "/me")
 
 
-def mini_app_link(bot_token):
+def bot_link(bot_token):
     username = os.environ.get("MAX_BOT_USERNAME", "").strip()
     if not username and bot_token:
         try:
@@ -106,7 +106,7 @@ def mini_app_link(bot_token):
     username = username.removeprefix("@") if isinstance(username, str) else ""
     if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", username):
         username = DEFAULT_BOT_USERNAME
-    return f"https://max.ru/{username}?startapp"
+    return f"https://max.ru/{username}"
 
 
 def welcome_event(update):
@@ -159,5 +159,5 @@ def send_welcome(bot_token, user_id):
             if exc.status not in (400, 404, 422):
                 raise
     message = WELCOME.replace("«Открыть карту»", "ссылку на карту ниже")
-    link = mini_app_link(bot_token)
+    link = bot_link(bot_token) + "?startapp"
     max_request(bot_token, "POST", path, {"text": f"{message}\n\n{link}"})

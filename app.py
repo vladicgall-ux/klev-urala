@@ -341,7 +341,7 @@ def application(environ, start_response):
     try:
         now = int(time.time())
         if path == "/open-in-max" and method == "GET":
-            target = max_chat.mini_app_link(BOT_TOKEN)
+            target = max_chat.bot_link(BOT_TOKEN) + "?start=map"
             start_response("302 Found", [("Location", target), ("Cache-Control", "no-store")])
             return [b""]
 
