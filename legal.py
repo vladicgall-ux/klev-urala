@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 
 VERSION = "2026-12-07"
 DOCUMENTS = ("terms", "consent")
+DEFAULT_OPERATOR = "ИП Галлямов Владислав Вадимович"
+DEFAULT_CONTACT_URL = "mailto:vladicgall@gmail.com"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS legal_acceptances (
     user_id INTEGER NOT NULL, document TEXT NOT NULL, version TEXT NOT NULL,
@@ -63,16 +65,17 @@ def accept(conn, user_id, document, timestamp, source):
 
 
 def page(document):
-    contact = os.environ.get("PRIVACY_CONTACT_URL", "").strip()
-    operator = os.environ.get("PRIVACY_OPERATOR", "").strip()
+    contact = os.environ.get("PRIVACY_CONTACT_URL", "").strip() or DEFAULT_CONTACT_URL
+    operator = os.environ.get("PRIVACY_OPERATOR", "").strip() or DEFAULT_OPERATOR
     paragraphs = "".join(f"<h2>{escape(title)}</h2><p>{escape(body)}</p>" for title, body in SECTIONS[document])
     if document in ("privacy", "consent"):
-        operator_line = f"<p>Оператор персональных данных: {escape(operator)}.</p>" if operator else "<p>Сведения об операторе требуют заполнения.</p>"
+        operator_line = f"<p>Оператор персональных данных — {escape(operator)}.</p>"
         paragraphs = "<p>Основатель проекта «Клёв Урала» — Галлямов Владислав Вадимович.</p>" + operator_line + paragraphs
         try:
             url = urlsplit(contact)
             if (url.scheme == "https" and url.hostname and url.username is None) or (url.scheme == "mailto" and "@" in url.path):
-                paragraphs += f'<p><a href="{escape(contact, quote=True)}">Связаться с проектом по вопросам данных</a></p>'
+                label = url.path if url.scheme == "mailto" else "Связаться с проектом по вопросам данных"
+                paragraphs += f'<p>Контакт по вопросам данных: <a href="{escape(contact, quote=True)}">{escape(label)}</a></p>'
             else:
                 paragraphs += "<p>Контакт для обращений пока не указан.</p>"
         except ValueError:
