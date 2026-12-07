@@ -28,7 +28,8 @@ LIFETIME = 5 * 3600
 SESSION_LIFETIME = 12 * 3600
 ONLINE_WINDOW = 60
 STATUS = {"biting", "quiet"}
-MAP_FILE = ROOT / "map" / "chelyabinsk.json.gz"
+MAP_FILES = {region: ROOT / "map" / f"{region}.json.gz" for region in ("chelyabinsk", "sverdlovsk")}
+DEFAULT_REGION = "chelyabinsk"
 WELCOME_LOCK = Lock()
 
 
@@ -173,9 +174,9 @@ def request_json(environ, max_size=16384):
         raise ApiError("400 Bad Request", "Некорректный запрос.") from None
 
 
-@lru_cache(maxsize=1)
-def map_data():
-    return json.loads(gzip.decompress(MAP_FILE.read_bytes()))
+@lru_cache(maxsize=len(MAP_FILES))
+def map_data(region=DEFAULT_REGION):
+    return json.loads(gzip.decompress(MAP_FILES[region].read_bytes()))
 
 
 def inside_ring(lon, lat, ring):
@@ -194,8 +195,20 @@ def inside_polygons(lon, lat, polygons):
     ) for outer, *holes in polygons)
 
 
-def lake_at(lat, lon):
-    for lake in map_data()["lakes"]:
+def lake_at(lat, lon, region=None):
+    for name in (region,) if region else MAP_FILES:
+        lake = region_lake_at(lat, lon, name)
+        if lake is not None:
+            return lake
+    return None
+
+
+def region_lake_at(lat, lon, region):
+    data = map_data(region)
+    west, south, east, north = data["bounds"]
+    if not (west <= lon <= east and south <= lat <= north):
+        return None
+    for lake in data["lakes"]:
         west, south, east, north = lake[2]
         if west <= lon <= east and south <= lat <= north and inside_polygons(lon, lat, lake[4]):
             return lake
@@ -214,9 +227,12 @@ def marker_fields(data):
             or not isinstance(note, str) or len(note.strip()) > 280):
         raise ApiError("400 Bad Request", "Проверьте название озера, статус и комментарий.")
     lat, lon = round(lat, 6), round(lon, 6)
-    water = lake_at(lat, lon)
+    region = data.get("region", DEFAULT_REGION)
+    if not isinstance(region, str) or region not in MAP_FILES:
+        raise ApiError("400 Bad Request", "Выберите область на карте.")
+    water = lake_at(lat, lon, region)
     if water is None:
-        raise ApiError("400 Bad Request", "Метки можно ставить только внутри озёр на карте Челябинской области.")
+        raise ApiError("400 Bad Request", "Метки можно ставить только внутри озёр на карте выбранной области.")
     return lat, lon, water[1] or lake.strip(), status, note.strip()
 
 
@@ -517,8 +533,9 @@ def application(environ, start_response):
             ("X-Content-Type-Options", "nosniff"),
         ])
         return [body]
-    if path == "/map/chelyabinsk.json" and method == "GET":
-        body = MAP_FILE.read_bytes()
+    map_asset = re.fullmatch(r"/map/([a-z]+)\.json", path)
+    if method == "GET" and map_asset and map_asset[1] in MAP_FILES:
+        body = MAP_FILES[map_asset[1]].read_bytes()
         headers = [("Content-Type", "application/json"), ("Cache-Control", "public, max-age=3600"),
                    ("Vary", "Accept-Encoding"), ("X-Content-Type-Options", "nosniff")]
         if "gzip" in environ.get("HTTP_ACCEPT_ENCODING", ""):
@@ -626,14 +643,19 @@ def application(environ, start_response):
         if path == "/api/markers" and method in ("GET", "POST"):
             with closing(database()) as conn, conn:
                 if method == "GET":
+                    region = parse_qs(environ.get("QUERY_STRING", "")).get("region", [DEFAULT_REGION])[0]
+                    if region not in MAP_FILES:
+                        raise ApiError("400 Bad Request", "Выберите область на карте.")
+                    west, south, east, north = map_data(region)["bounds"]
                     rows = conn.execute(
                         "SELECT id, lat, lon, lake, status, note, expires, "
                         "(SELECT COUNT(*) FROM comments WHERE marker_id = markers.id) AS comment_count FROM markers "
-                        "WHERE expires > ? ORDER BY expires DESC, id DESC",
-                        (now,),
+                        "WHERE expires > ? AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? "
+                        "ORDER BY expires DESC, id DESC",
+                        (now, south, north, west, east),
                     ).fetchall()
                     result = {
-                        "markers": [dict(row) for row in rows if lake_at(row["lat"], row["lon"])],
+                        "markers": [dict(row) for row in rows if lake_at(row["lat"], row["lon"], region)],
                         "now": now,
                     }
                 else:

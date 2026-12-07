@@ -31,7 +31,9 @@ header{background:#122a31;color:#f8f8ed;border-bottom:1px solid #315054}
 main{padding-bottom:calc(32px + env(safe-area-inset-bottom))}
 .intro{display:flex;justify-content:space-between;align-items:end;gap:18px;padding:31px 0 23px}
 .intro p{margin:8px 0 0;color:var(--muted)}
-.region{color:var(--green);font-size:.78rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase}
+.region-picker{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:16px;max-width:520px}
+.region-picker button{min-height:44px;padding:9px 8px;border:1px solid var(--line);border-radius:12px;background:#e6ede4;color:#22443c;font-weight:750;line-height:1.2;overflow-wrap:anywhere}
+.region-picker button[aria-pressed="true"]{background:#21483e;color:#fff;border-color:#21483e}
 h1,h2,h3,p{margin:0}
 h1{font-size:clamp(32px,5vw,57px);font-weight:850;line-height:1.04;letter-spacing:-.065em;margin-top:8px}
 h2{font-size:1.15rem;letter-spacing:-.03em}
@@ -149,8 +151,12 @@ fieldset legend{font-weight:700;font-size:.9rem}
 <body>
 <header><div class="top"><div class="brand"><img class="brand-icon" src="/assets/klev-urala-icon.png" width="42" height="42" alt=""> Клёв Урала</div><div class="account-tools"><span class="account" id="account" hidden>Гость</span><a id="max-login" href="/open-in-max">Войти через MAX</a><button id="admin-open" type="button" hidden>Админ-панель</button></div></div></header>
 <main>
+<nav id="regions" class="region-picker" aria-label="Выбор области">
+  <button type="button" data-region="chelyabinsk" aria-pressed="true">Челябинская область</button>
+  <button type="button" data-region="sverdlovsk" aria-pressed="false">Свердловская область</button>
+</nav>
 <section class="intro">
-  <div><div class="region">Челябинская область</div><h1>Где клюёт?</h1><p>Свежие отметки рыбаков на озёрах. Каждая видна 5 часов.</p></div>
+  <div><h1>Где клюёт?</h1><p>Свежие отметки рыбаков на озёрах. Каждая видна 5 часов.</p></div>
   <button class="primary" id="add" type="button">＋ Поставить метку</button>
 </section>
 <section class="legal-box" id="legal-onboarding" aria-labelledby="legal-title" hidden>
@@ -175,7 +181,7 @@ fieldset legend{font-weight:700;font-size:.9rem}
   <button class="primary" id="share-contact" type="button">Поделиться номером</button>
 </section>
 <div class="layout">
-  <section class="map-card" aria-label="Карта озёр Челябинской области">
+  <section id="map-card" class="map-card" aria-label="Карта озёр Челябинской области">
     <div class="map-toolbar">
       <input id="search" class="search" type="search" placeholder="Найти озеро" aria-label="Найти озеро" autocomplete="off">
       <button id="reset" class="soft" type="button">Вся область</button>
@@ -203,7 +209,7 @@ fieldset legend{font-weight:700;font-size:.9rem}
   </section>
 </div>
 <footer class="project-footer">
-  <span>Стоянка «Фермер»</span><span>Основатель проекта — Галлямов Владислав Вадимович</span>
+  <a href="https://vk.ru/fermeryelgi" target="_blank" rel="noopener">Стоянка «Фермер»</a><span>Основатель проекта — Галлямов Владислав Вадимович</span>
   <a href="/terms" target="_blank" rel="noopener">Соглашение</a>
   <a href="/privacy" target="_blank" rel="noopener">Политика данных</a>
   <a href="/consent" target="_blank" rel="noopener">Согласие</a>
@@ -299,7 +305,8 @@ document.addEventListener('DOMContentLoaded', () => {
   let map, layer, bounds, mapLakes = [], point, draft, token, activeTimer, toastTimer;
   let selectionVersion = 0, adminPending = false;
   let markers = [], filter = 'all', clockOffset = 0, picking = false;
-  let mapPins = new Map(), visualKey = '', refreshPending = false;
+  let mapPins = new Map(), visualKey = '', refreshPending;
+  let region = 'chelyabinsk', regionVersion = 0;
   let thread = null, replyTo = null, threadGeneration = 0, commentRequest = false;
   let needsContact = false;
   let threadComments = [], moreComments = false, threadExpired = false;
@@ -418,23 +425,25 @@ document.addEventListener('DOMContentLoaded', () => {
     activeTimer = setTimeout(render,Math.max(1,untilNext)*1000);
   }
   async function refresh() {
-    if (refreshPending) return;
+    const version = regionVersion;
+    if (refreshPending === version) return;
     if (demo) {
-      markers = localDemo.filter(m => m.expires > now()).sort((a,b)=>b.expires-a.expires);
-      localDemo = markers;
+      localDemo = localDemo.filter(m => m.expires > now()).sort((a,b)=>b.expires-a.expires);
+      markers = localDemo.filter(m => (m.region || 'chelyabinsk') === region);
       saveDemo();
       render();
       return;
     }
-    refreshPending = true;
+    refreshPending = version;
     try {
-      const data = await api('markers');
+      const data = await api('markers?region=' + region);
+      if (version !== regionVersion) return;
       clockOffset = data.now - Date.now()/1000;
       markers = data.markers;
       render();
     } catch {
-      if (!markers.length) $('items').replaceChildren(node('p','Не удалось загрузить метки. Повторим автоматически.','empty'));
-    } finally { refreshPending = false; }
+      if (version === regionVersion && !markers.length) $('items').replaceChildren(node('p','Не удалось загрузить метки. Повторим автоматически.','empty'));
+    } finally { if (refreshPending === version) refreshPending = undefined; }
   }
   function zoomLake(lake) {
     map?.setView([lake.lat,lake.lon],12);
@@ -572,19 +581,21 @@ document.addEventListener('DOMContentLoaded', () => {
     dialog.showModal();
   }
   async function initMap() {
+    const version = regionVersion;
     if (!window.L) {
       $('map-load').textContent = 'Карта не загрузилась. Проверьте подключение и обновите страницу.';
       return;
     }
     let data;
     try {
-      const response = await fetch('/map/chelyabinsk.json');
+      const response = await fetch('/map/' + region + '.json');
       if (!response.ok) throw Error();
       data = await response.json();
     } catch {
-      $('map-load').textContent = 'Контуры озёр не загрузились. Обновите страницу.';
+      if (version === regionVersion) $('map-load').textContent = 'Контуры озёр не загрузились. Обновите страницу.';
       return;
     }
+    if (version !== regionVersion) return;
     const [west,south,east,north]=data.bounds;
     bounds = L.latLngBounds([south,west],[north,east]);
     mapLakes = data.lakes.map(([id,name,envelope,[lon,lat],polygons]) => {
@@ -959,6 +970,26 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) { refresh(); heartbeat(); loadAdmin(); loadComments(); }
   });
+  $('regions').onclick = (event) => {
+    const button = event.target.closest('button[data-region]');
+    if (!button || button.dataset.region === region) return;
+    region = button.dataset.region;
+    regionVersion++;
+    for (const tab of $('regions').children) tab.setAttribute('aria-pressed', String(tab === button));
+    $('map-card').setAttribute('aria-label', 'Карта озёр · ' + button.textContent);
+    stopPicking();
+    map?.remove();
+    map = layer = bounds = point = undefined;
+    mapLakes = markers = [];
+    mapPins.clear();
+    visualKey = '';
+    search.value = '';
+    $('results').hidden = true;
+    $('map').replaceChildren(Object.assign(node('p','Загрузка карты…','notice'),{id:'map-load'}));
+    render();
+    initMap();
+    refresh();
+  };
   $('admin-open').onclick = () => { selectAdminTab(adminTabs[0]); $('admin').showModal(); loadAdmin(); loadAdminUsers(true); };
   $('admin-close').onclick = () => $('admin').close();
   $('filters').onclick = (event) => {
@@ -997,7 +1028,7 @@ document.addEventListener('DOMContentLoaded', () => {
   form.onsubmit = async (event) => {
     event.preventDefault();
     const data = new FormData(form);
-    const report = {lake:data.get('lake').trim() || 'Точка рыбалки',status:data.get('status'),note:data.get('note').trim(),lat:point.lat,lon:point.lng};
+    const report = {region,lake:data.get('lake').trim() || 'Точка рыбалки',status:data.get('status'),note:data.get('note').trim(),lat:point.lat,lon:point.lng};
     const errorEl = $('form-error');
     errorEl.hidden=true;
     $('publish').disabled=true;
