@@ -1,4 +1,4 @@
-"""Persistent delivery queue for announcements sent to MAX bot subscribers."""
+"""Persistent delivery queues for MAX bot messages."""
 import base64
 import binascii
 from contextlib import closing
@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS news_deliveries (
     PRIMARY KEY (news_id, user_id, part)
 );
 CREATE INDEX IF NOT EXISTS news_pending ON news_deliveries(status, news_id, user_id, part);
+CREATE TABLE IF NOT EXISTS comment_notifications (
+    comment_id INTEGER PRIMARY KEY REFERENCES comments(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL
+);
 """
 
 
@@ -77,14 +81,11 @@ def latest(conn, identifier=None):
     return result
 
 
-def send_part(bot_token, delivery):
-    attachments = json.loads(delivery["attachments"])
-    part = delivery["part"]
-    message = delivery["body"] if part == 0 else "Файл к новости"
+def send(bot_token, user_id, message, attachments=()):
     for delay in (0, 1, 3, 7):
         time.sleep(delay)
         try:
-            max_chat.send_message(bot_token, delivery["user_id"], message, attachments[part:part + 1])
+            max_chat.send_message(bot_token, user_id, message, attachments)
             return "sent"
         except max_chat.MaxApiError as exc:
             if exc.status != 429 and exc.code != "attachment.not.ready":
@@ -95,7 +96,40 @@ def send_part(bot_token, delivery):
     return "failed"
 
 
+def send_part(bot_token, delivery):
+    attachments = json.loads(delivery["attachments"])
+    part = delivery["part"]
+    message = delivery["body"] if part == 0 else "Файл к новости"
+    return send(bot_token, delivery["user_id"], message, attachments[part:part + 1])
+
+
+def deliver_comment(database, bot_token):
+    with closing(database()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        delivery = conn.execute("""
+            SELECT q.comment_id, q.user_id, c.display_name, c.text, c.reply_to,
+                   m.lake, m.expires, COALESCE(u.active, 1) AS active
+            FROM comment_notifications q
+            JOIN comments c ON c.id = q.comment_id
+            JOIN markers m ON m.id = c.marker_id
+            LEFT JOIN bot_users u ON u.id = q.user_id
+            ORDER BY q.comment_id LIMIT 1
+        """).fetchone()
+        if delivery is None:
+            return False
+        # Claim before sending so concurrent workers cannot send the same message.
+        conn.execute("DELETE FROM comment_notifications WHERE comment_id = ?", (delivery["comment_id"],))
+    if delivery["active"] and delivery["expires"] > time.time():
+        title = "Вам ответили на комментарий" if delivery["reply_to"] else "Новый комментарий к вашей метке"
+        message = f"{title} · {delivery['lake']}\n\n{delivery['display_name']}: {delivery['text']}"
+        if send(bot_token, delivery["user_id"], message) == "failed":
+            print("MAX: уведомление о комментарии не доставлено.", flush=True)
+    return True
+
+
 def work_once(database, bot_token):
+    if deliver_comment(database, bot_token):
+        return True
     with closing(database()) as conn, conn:
         item = conn.execute(
             "SELECT n.id, n.files FROM news n WHERE n.files IS NOT NULL ORDER BY n.rowid LIMIT 1"
@@ -144,6 +178,6 @@ def run(database, bot_token):
         try:
             busy = work_once(database, bot_token)
         except sqlite3.Error:
-            print("MAX: база рассылки временно недоступна.", flush=True)
+            print("MAX: очередь сообщений временно недоступна.", flush=True)
             busy = False
         time.sleep(.15 if busy else 2)

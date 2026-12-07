@@ -326,7 +326,7 @@ def require_admin(conn, environ, now):
 
 def visible_marker(conn, marker_id, now):
     marker = conn.execute(
-        "SELECT lat, lon, expires FROM markers WHERE id = ? AND expires > ?", (marker_id, now),
+        "SELECT author, lat, lon, expires FROM markers WHERE id = ? AND expires > ?", (marker_id, now),
     ).fetchone()
     if marker is None or lake_at(marker["lat"], marker["lon"]) is None:
         raise ApiError("404 Not Found", "Метка уже недоступна.")
@@ -359,9 +359,16 @@ def marker_comments(conn, environ, method, marker_id, now):
         message.encode("utf-8")
     except UnicodeError:
         raise ApiError("400 Bad Request", "В комментарии есть некорректные символы.") from None
-    if reply is not None and (type(reply) is not int or not 0 < reply < 2**63 or
-            conn.execute("SELECT 1 FROM comments WHERE marker_id = ? AND id = ?", (marker_id, reply)).fetchone() is None):
-        raise ApiError("400 Bad Request", "Комментарий для ответа не найден.")
+    parent = None
+    if reply is not None:
+        if type(reply) is not int or not 0 < reply < 2**63:
+            raise ApiError("400 Bad Request", "Комментарий для ответа не найден.")
+        parent = conn.execute(
+            "SELECT author, display_name, substr(text, 1, 100) AS text "
+            "FROM comments WHERE marker_id = ? AND id = ?", (marker_id, reply),
+        ).fetchone()
+        if parent is None:
+            raise ApiError("400 Bad Request", "Комментарий для ответа не найден.")
     record_presence(conn, author, now)
     recent = conn.execute("SELECT COUNT(*) FROM comments WHERE author = ? AND created > ?",
                           (author, now - 60)).fetchone()[0]
@@ -371,8 +378,10 @@ def marker_comments(conn, environ, method, marker_id, now):
     display_name = name.split(maxsplit=1)[0] if name != "Пользователь MAX" else "Рыбак"
     cursor = conn.execute("INSERT INTO comments (marker_id, author, display_name, text, reply_to, created) "
                           "VALUES (?, ?, ?, ?, ?, ?)", (marker_id, author, display_name, message, reply, now))
-    parent = conn.execute("SELECT display_name, substr(text, 1, 100) AS text FROM comments WHERE id = ?",
-                          (reply,)).fetchone() if reply else None
+    recipient = parent["author"] if parent else marker["author"]
+    if recipient != author:
+        conn.execute("INSERT INTO comment_notifications (comment_id, user_id) VALUES (?, ?)",
+                     (cursor.lastrowid, recipient))
     return "201 Created", {"comment": {
         "id": cursor.lastrowid, "display_name": display_name, "text": message, "created": now,
         "reply_to": reply, "reply_name": parent["display_name"] if parent else None,
