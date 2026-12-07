@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import random
 from pathlib import Path
 import re
 import secrets
@@ -28,6 +29,10 @@ LIFETIME = 5 * 3600
 SESSION_LIFETIME = 12 * 3600
 ONLINE_WINDOW = 60
 STATUS = {"biting", "quiet"}
+POLL_COUNT = 10
+QUIET_POLL_COUNT = 3
+POLL_QUESTION = "Рыбаки, как рыбалка?"
+UELGI_LAKE_ID = "way/32337488"
 MAP_FILES = {region: ROOT / "map" / f"{region}.json.gz" for region in ("chelyabinsk", "sverdlovsk")}
 DEFAULT_REGION = "chelyabinsk"
 WELCOME_LOCK = Lock()
@@ -213,6 +218,57 @@ def region_lake_at(lat, lon, region):
         if west <= lon <= east and south <= lat <= north and inside_polygons(lon, lat, lake[4]):
             return lake
     return None
+
+
+def allocate_marker_ids(conn, count):
+    conn.execute(
+        "UPDATE marker_ids SET last_id = MAX(last_id, "
+        "(SELECT COALESCE(MAX(id), 0) FROM markers)) + ? WHERE singleton = 1", (count,),
+    )
+    last = conn.execute("SELECT last_id FROM marker_ids WHERE singleton = 1").fetchone()[0]
+    return range(last - count + 1, last + 1)
+
+
+@lru_cache(maxsize=len(MAP_FILES))
+def poll_lakes(region):
+    lakes = {}
+    for identifier, name, _, (lon, lat), polygons in map_data(region)["lakes"]:
+        if name and inside_polygons(lon, lat, polygons):
+            lakes.setdefault(name.casefold().replace("ё", "е"), (identifier, lat, lon, name))
+    return tuple(lakes.values())
+
+
+def ensure_poll_markers(conn, now):
+    query = "SELECT MAX(expires) FROM markers WHERE status IN ('poll', 'poll_quiet')"
+    expires = conn.execute(query).fetchone()[0]
+    if expires is not None and expires > now:
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    expires = conn.execute(query).fetchone()[0]
+    if expires is not None and expires > now:
+        return
+    previous = {(row["lat"], row["lon"]) for row in conn.execute(
+        "SELECT lat, lon FROM markers WHERE status IN ('poll', 'poll_quiet')",
+    )}
+    selected = []
+    for region in MAP_FILES:
+        lakes = poll_lakes(region)
+        pinned = [lake for lake in lakes if lake[0] == UELGI_LAKE_ID and region == DEFAULT_REGION]
+        candidates = [lake for lake in lakes if lake not in pinned]
+        fresh = [lake for lake in candidates if lake[1:3] not in previous]
+        count = POLL_COUNT - len(pinned)
+        chosen = pinned + random.sample(fresh if len(fresh) >= count else candidates, count)
+        for index, (_, lat, lon, name) in enumerate(chosen):
+            quiet = index >= POLL_COUNT - QUIET_POLL_COUNT
+            selected.append((lat, lon, name, "poll_quiet" if quiet else "poll", "" if quiet else POLL_QUESTION))
+    next_expiry = now + LIFETIME if expires is None else expires + ((now - expires) // LIFETIME + 1) * LIFETIME
+    identifiers = allocate_marker_ids(conn, len(selected))
+    conn.execute("DELETE FROM markers WHERE status IN ('poll', 'poll_quiet')")
+    conn.executemany(
+        "INSERT INTO markers (id, lat, lon, lake, status, note, author, expires) "
+        "VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+        ((marker_id, *fields, next_expiry) for marker_id, fields in zip(identifiers, selected)),
+    )
 
 
 def marker_fields(data):
@@ -492,7 +548,7 @@ def add_comment(conn, marker_id, marker, author, message, reply, now):
     cursor = conn.execute("INSERT INTO comments (marker_id, author, display_name, text, reply_to, created) "
                           "VALUES (?, ?, ?, ?, ?, ?)", (marker_id, author, display_name, message, reply, now))
     recipient = parent["author"] if parent else marker["author"]
-    if recipient != author:
+    if recipient and recipient != author:
         conn.execute("INSERT INTO comment_notifications (comment_id, user_id) VALUES (?, ?)",
                      (cursor.lastrowid, recipient))
     return {
@@ -637,6 +693,8 @@ def application(environ, start_response):
         thread = re.fullmatch(r"/api/markers/([1-9][0-9]{0,17})/comments", path)
         if thread and method in ("GET", "POST"):
             with closing(database()) as conn, conn:
+                if method == "POST":
+                    conn.execute("BEGIN IMMEDIATE")
                 status, result = marker_comments(conn, environ, method, int(thread[1]), now)
             return json_result(start_response, status, result)
 
@@ -646,6 +704,7 @@ def application(environ, start_response):
                     region = parse_qs(environ.get("QUERY_STRING", "")).get("region", [DEFAULT_REGION])[0]
                     if region not in MAP_FILES:
                         raise ApiError("400 Bad Request", "Выберите область на карте.")
+                    ensure_poll_markers(conn, now)
                     west, south, east, north = map_data(region)["bounds"]
                     rows = conn.execute(
                         "SELECT id, lat, lon, lake, status, note, expires, "
@@ -662,10 +721,8 @@ def application(environ, start_response):
                     author = session_author(conn, environ, now)
                     fields = marker_fields(request_json(environ))
                     record_presence(conn, author, now)
-                    conn.execute("UPDATE marker_ids SET last_id = MAX(last_id, "
-                                 "(SELECT COALESCE(MAX(id), 0) FROM markers)) + 1 WHERE singleton = 1")
-                    marker_id = conn.execute("SELECT last_id FROM marker_ids WHERE singleton = 1").fetchone()[0]
-                    conn.execute("DELETE FROM markers WHERE expires <= ?", (now,))
+                    marker_id = next(iter(allocate_marker_ids(conn, 1)))
+                    conn.execute("DELETE FROM markers WHERE expires <= ? AND status NOT IN ('poll', 'poll_quiet')", (now,))
                     conn.execute(
                         "INSERT INTO markers (id, lat, lon, lake, status, note, author, expires) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (marker_id, *fields, author, now + LIFETIME),
