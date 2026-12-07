@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS comment_message_links (
     comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS comment_message_links_comment ON comment_message_links(comment_id);
+CREATE TABLE IF NOT EXISTS comment_reply_drafts (
+    user_id INTEGER PRIMARY KEY, comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+    selected_at INTEGER NOT NULL, expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS comment_reply_drafts_comment ON comment_reply_drafts(comment_id);
 """
 
 
@@ -112,7 +117,7 @@ def deliver_comment(database, bot_token):
     with closing(database()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         delivery = conn.execute("""
-            SELECT q.comment_id, q.user_id, c.display_name, c.text, c.reply_to,
+            SELECT q.comment_id, q.user_id, c.marker_id, c.display_name, c.text, c.reply_to,
                    m.lake, m.expires, COALESCE(u.active, 1) AS active
             FROM comment_notifications q
             JOIN comments c ON c.id = q.comment_id
@@ -127,8 +132,11 @@ def deliver_comment(database, bot_token):
     if delivery["active"] and delivery["expires"] > time.time():
         title = "Вам ответили на комментарий" if delivery["reply_to"] else "Новый комментарий к вашей метке"
         message = f"{title} · {delivery['lake']}\n\n{delivery['display_name']}: {delivery['text']}"
-        message += "\n\nЧтобы ответить на карте, выберите «Ответить» у этого сообщения в MAX."
-        sent = send(bot_token, delivery["user_id"], message)
+        keyboard = {"type": "inline_keyboard", "payload": {"buttons": [[{
+            "type": "callback", "text": "Ответить",
+            "payload": f"reply:{delivery['marker_id']}:{delivery['comment_id']}",
+        }]]}}
+        sent = send(bot_token, delivery["user_id"], message, [keyboard])
         if sent is None:
             print("MAX: уведомление о комментарии не доставлено.", flush=True)
         else:

@@ -134,9 +134,14 @@ def chat_event(update):
         if not isinstance(callback, dict):
             return None
         user, payload, message_id = (callback.get(key) for key in ("user", "payload", "callback_id"))
-        if not isinstance(payload, str) or payload not in {f"legal:{document}:{legal.VERSION}" for document in legal.DOCUMENTS} or not isinstance(message_id, str) or not message_id:
+        if not isinstance(payload, str) or not isinstance(message_id, str) or not message_id:
             return None
-        action, value = "legal", (payload.split(":")[1], message_id)
+        if payload in {f"legal:{document}:{legal.VERSION}" for document in legal.DOCUMENTS}:
+            action, value = "legal", (payload.split(":")[1], message_id)
+        elif match := re.fullmatch(r"reply:([1-9][0-9]{0,17}):([1-9][0-9]{0,17})", payload):
+            action, value = "select_reply", (message_id, int(match[1]), int(match[2]))
+        else:
+            return None
     elif event == "message_created":
         message = update.get("message")
         if not isinstance(message, dict):
@@ -159,10 +164,12 @@ def chat_event(update):
         elif isinstance(command, str) and command.strip():
             args = command.strip().split(maxsplit=1)
             action = args[0].split("@", 1)[0].lower().removeprefix("/")
-            if args[0].startswith("/") and action in ("start", "profile", "revoke"):
+            if args[0].startswith("/") and action in ("start", "profile", "revoke", "cancel"):
                 value = args[1] if len(args) == 2 else ""
             elif isinstance(quoted_id, str) and quoted_id and isinstance(message_id, str) and message_id:
                 action, value = "comment_reply", (quoted_id, command)
+            elif link is None and not args[0].startswith("/") and isinstance(message_id, str) and message_id:
+                action, value = "comment_reply", (None, command)
             else:
                 return None
         else:

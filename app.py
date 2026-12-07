@@ -247,18 +247,69 @@ def valid_bot_contact(contact, user_id):
     return hmac.compare_digest(expected, signature.lower())
 
 
-def publish_chat_reply(user_id, value, event_key, now):
+def select_chat_reply(user_id, value, event_key, timestamp, now):
+    callback_id, marker_id, comment_id = value
+    prompt = None
+    with closing(database()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM welcome_deliveries WHERE event_key = ?", (event_key,)).fetchone():
+            return
+        parent = conn.execute(
+            "SELECT c.display_name, c.text, m.lake FROM comments c JOIN markers m ON m.id = c.marker_id "
+            "WHERE c.id = ? AND m.id = ? AND m.expires > ? AND EXISTS ("
+            "SELECT 1 FROM comment_message_links l WHERE l.comment_id = c.id AND l.user_id = ?)",
+            (comment_id, marker_id, now, user_id),
+        ).fetchone()
+        if parent:
+            selected = conn.execute(
+                "INSERT INTO comment_reply_drafts VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(user_id) DO UPDATE SET comment_id = excluded.comment_id, "
+                "selected_at = excluded.selected_at, expires = excluded.expires "
+                "WHERE excluded.selected_at >= comment_reply_drafts.selected_at",
+                (user_id, comment_id, timestamp, now + 600),
+            ).rowcount
+            if selected:
+                prompt = (f"Ответ на комментарий · {parent['lake']}\n"
+                          f"{parent['display_name']}: {parent['text']}\n\n"
+                          "Отправь текст следующим сообщением. Для отмены отправь /cancel.")
+        conn.execute("INSERT INTO welcome_deliveries VALUES (?, ?)", (event_key, now))
+    if prompt:
+        try:
+            max_chat.send_message(BOT_TOKEN, user_id, prompt)
+        except max_chat.MAX_API_ERRORS:
+            with closing(database()) as conn, conn:
+                conn.execute(
+                    "DELETE FROM comment_reply_drafts WHERE user_id = ? AND comment_id = ? AND selected_at = ?",
+                    (user_id, comment_id, timestamp),
+                )
+            prompt = None
+    try:
+        max_chat.max_request(BOT_TOKEN, "POST", "/answers?" + urlencode({"callback_id": callback_id}),
+                             {"notification": "Напиши ответ в чате." if prompt else "Комментарий недоступен."})
+    except max_chat.MAX_API_ERRORS:
+        print("MAX: нажатие кнопки ответа не подтверждено.", flush=True)
+
+
+def publish_chat_reply(user_id, value, event_key, timestamp, now):
     quoted_id, message = value
     try:
         with closing(database()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             if conn.execute("SELECT 1 FROM welcome_deliveries WHERE event_key = ?", (event_key,)).fetchone():
                 return
-            parent = conn.execute(
-                "SELECT c.id, c.marker_id FROM comment_message_links l "
-                "JOIN comments c ON c.id = l.comment_id WHERE l.message_id = ? AND l.user_id = ?",
-                (quoted_id, user_id),
-            ).fetchone()
+            if quoted_id is None:
+                parent = conn.execute(
+                    "SELECT c.id, c.marker_id FROM comment_reply_drafts d "
+                    "JOIN comments c ON c.id = d.comment_id "
+                    "WHERE d.user_id = ? AND d.expires > ? AND d.selected_at <= ?",
+                    (user_id, now, timestamp),
+                ).fetchone()
+            else:
+                parent = conn.execute(
+                    "SELECT c.id, c.marker_id FROM comment_message_links l "
+                    "JOIN comments c ON c.id = l.comment_id WHERE l.message_id = ? AND l.user_id = ?",
+                    (quoted_id, user_id),
+                ).fetchone()
             if parent is None:
                 return
             if legal.missing(conn, user_id) or not conn.execute(
@@ -267,6 +318,8 @@ def publish_chat_reply(user_id, value, event_key, now):
                 raise ApiError("401 Unauthorized", "Сначала нажмите «Старт», примите документы и подтвердите номер.")
             marker = visible_marker(conn, parent["marker_id"], now)
             add_comment(conn, parent["marker_id"], marker, user_id, message, parent["id"], now)
+            conn.execute("DELETE FROM comment_reply_drafts WHERE user_id = ? AND selected_at <= ?",
+                         (user_id, timestamp))
             conn.execute("INSERT INTO welcome_deliveries VALUES (?, ?)", (event_key, now))
         reply = "Ответ опубликован под меткой на карте."
     except ApiError as exc:
@@ -287,7 +340,10 @@ def max_webhook(environ, now):
     user, action, value, timestamp, event_key = event
     user_id = user["user_id"]
     if action == "comment_reply":
-        publish_chat_reply(user_id, value, event_key, now)
+        publish_chat_reply(user_id, value, event_key, timestamp, now)
+        return
+    if action == "select_reply":
+        select_chat_reply(user_id, value, event_key, timestamp, now)
         return
     name = " ".join(filter(None, (profile_text(user.get("first_name")), profile_text(user.get("last_name")))))
     with WELCOME_LOCK:
@@ -310,7 +366,12 @@ def max_webhook(environ, now):
                 missing = legal.missing(conn, user_id)
                 if missing and missing[0] == document:
                     legal.accept(conn, user_id, document, now, "max_chat")
+            elif action == "cancel":
+                conn.execute("DELETE FROM comment_reply_drafts WHERE user_id = ? AND selected_at <= ?",
+                             (user_id, timestamp))
+                reply = "Ответ отменён."
             elif action == "revoke":
+                conn.execute("DELETE FROM comment_reply_drafts WHERE user_id = ?", (user_id,))
                 conn.execute("UPDATE legal_acceptances SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (now, user_id))
                 conn.execute("DELETE FROM sessions WHERE author = ?", (user_id,))
                 conn.execute("UPDATE bot_users SET active = 0, event_at = MAX(event_at, ?) WHERE id = ?", (timestamp, user_id))
@@ -337,7 +398,7 @@ def max_webhook(environ, now):
             except max_chat.MAX_API_ERRORS:
                 pass  # The response below also shows the next step.
         try:
-            if action in ("profile", "revoke"):
+            if action in ("profile", "revoke", "cancel"):
                 max_chat.send_message(BOT_TOKEN, user_id, reply)
             elif missing:
                 max_chat.send_legal_prompt(BOT_TOKEN, user_id, missing[0])
