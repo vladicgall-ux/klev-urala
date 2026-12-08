@@ -31,6 +31,51 @@ ONLINE_WINDOW = 60
 STATUS = {"biting", "quiet"}
 ROTATING_STATUSES = ("biting",) * 7 + ("poll",) * 2 + ("quiet",)
 POLL_QUESTION = "Рыбаки, как рыбалка?"
+DISCUSSION_DELAY = 10 * 60
+BITING_NOTES = (
+    "Кто сегодня на водоёме «{lake}»? Поделитесь, на что берёт.",
+    "Какой горизонт сегодня работает на водоёме «{lake}»?",
+    "Кто рыбачит на водоёме «{lake}», подскажите, у берега активнее или дальше?",
+    "Что сегодня лучше пробовать на водоёме «{lake}»: мотыля или безмотылку?",
+    "Как шла рыбалка с утра на водоёме «{lake}»?",
+    "У кого на водоёме «{lake}» были поклёвки, на какой глубине ловили?",
+    "На водоёме «{lake}» получилось раскормить лунку или лучше искать рыбу?",
+    "Кто уже вернулся с водоёма «{lake}», какая снасть сработала?",
+    "Как сегодня на водоёме «{lake}»: рыба стоит у дна или поднимается?",
+    "На водоёме «{lake}» кто-нибудь пробовал мелкую мормышку? Поделитесь, как вышло.",
+    "Кто ловил на водоёме «{lake}» ближе к обеду, клёв менялся?",
+    "Какой темп проводки сработал сегодня на водоёме «{lake}»?",
+    "Что сегодня ловилось на водоёме «{lake}»? Напишите, если уже проверили.",
+    "На водоёме «{lake}» ловили с одной лунки или приходилось перемещаться?",
+)
+UELGI_NOTES = (
+    "Кто сегодня на Уелгах, отзывается карась на мотыля?",
+    "Как карась на Уелгах сегодня: у дна или выше?",
+    "Кто рыбачит на Уелгах, на какой глубине были поклёвки?",
+    "Как по времени на Уелгах: карась активнее утром или к обеду?",
+)
+FOLLOWUP_QUESTIONS = (
+    "На что сегодня лучше берёт?",
+    "На какой глубине были поклёвки?",
+    "Кто ловил с утра, во сколько началось?",
+    "Мотыль сработал или лучше без насадки?",
+    "У берега было тише или наоборот?",
+    "Поклёвки у дна или рыба поднималась?",
+    "Какой размер мормышки сработал?",
+    "Какая рыба попадалась сегодня?",
+    "Кто прикармливал, рыба подошла к лунке?",
+    "К вечеру клёв оживился?",
+    "Поклёвки шли короткими выходами или стабильно?",
+    "Рыба отзывалась на игру или на паузу?",
+    "Кто менял глубину, на какой остановился?",
+    "На стоячую снасть пробовали? Как результат?",
+    "Кто ловил ближе к обеду, как там по активности?",
+    "Какая насадка сегодня удивила?",
+    "Одна лунка работала или лучше было поискать?",
+    "Мормышку какого цвета пробовали?",
+    "Поклёвки были уверенные или еле заметные?",
+    "Кто ещё на месте, как клёв прямо сейчас?",
+)
 UELGI_LAKE_ID = "way/32337488"
 MAP_FILES = {region: ROOT / "map" / f"{region}.json.gz" for region in ("chelyabinsk", "sverdlovsk")}
 DEFAULT_REGION = "chelyabinsk"
@@ -76,6 +121,10 @@ def database():
         );
         CREATE INDEX IF NOT EXISTS comments_marker ON comments(marker_id, id);
         CREATE INDEX IF NOT EXISTS comments_author ON comments(author, created);
+        CREATE TABLE IF NOT EXISTS marker_followups (
+            marker_id INTEGER PRIMARY KEY REFERENCES markers(id) ON DELETE CASCADE,
+            due_at INTEGER NOT NULL, question TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS bot_users (
             id INTEGER PRIMARY KEY, name TEXT NOT NULL, joined INTEGER NOT NULL,
             event_at INTEGER NOT NULL, active INTEGER NOT NULL, profile_url TEXT NOT NULL DEFAULT ''
@@ -257,8 +306,8 @@ def ensure_rotating_markers(conn, now):
                  for i, row in enumerate(old)),
             )
         return
-    previous = {(row["lat"], row["lon"]) for row in conn.execute(
-        "SELECT lat, lon FROM markers WHERE author = 0",
+    previous = {(row["lat"], row["lon"]): row["note"] for row in conn.execute(
+        "SELECT lat, lon, note FROM markers WHERE author = 0",
     )}
     selected = []
     for region in MAP_FILES:
@@ -268,8 +317,11 @@ def ensure_rotating_markers(conn, now):
         fresh = [lake for lake in candidates if lake[1:3] not in previous]
         count = len(ROTATING_STATUSES) - len(pinned)
         chosen = pinned + random.sample(fresh if len(fresh) >= count else candidates, count)
-        for (_, lat, lon, name), status in zip(chosen, ROTATING_STATUSES):
-            selected.append((lat, lon, name, status, POLL_QUESTION if status == "poll" else ""))
+        for (identifier, lat, lon, name), status in zip(chosen, ROTATING_STATUSES):
+            note = POLL_QUESTION if status == "poll" else ""
+            if identifier == UELGI_LAKE_ID:
+                note = random.choice([text for text in UELGI_NOTES if text != previous.get((lat, lon))])
+            selected.append((lat, lon, name, status, note))
     next_expiry = now + LIFETIME if expires is None else expires + ((now - expires) // LIFETIME + 1) * LIFETIME
     identifiers = allocate_marker_ids(conn, len(selected))
     conn.execute("DELETE FROM markers WHERE author = 0")
@@ -278,6 +330,50 @@ def ensure_rotating_markers(conn, now):
         "VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
         ((marker_id, *fields, next_expiry) for marker_id, fields in zip(identifiers, selected)),
     )
+
+
+def refresh_marker_discussions(conn, now):
+    ensure_rotating_markers(conn, now)
+    missing = """
+        SELECT m.id, m.lake, m.status, m.note FROM markers m
+        LEFT JOIN marker_followups f ON f.marker_id = m.id
+        WHERE m.author = 0 AND m.expires > ? AND f.marker_id IS NULL
+        ORDER BY m.id
+    """
+    due = """
+        SELECT f.marker_id, f.question FROM marker_followups f
+        JOIN markers m ON m.id = f.marker_id
+        WHERE f.due_at <= ? AND m.expires > ?
+          AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.marker_id = m.id AND c.author = 0)
+        ORDER BY f.due_at, f.marker_id
+    """
+    if not conn.in_transaction:
+        if not (conn.execute(missing, (now,)).fetchone() or conn.execute(due, (now, now)).fetchone()):
+            return
+        conn.execute("BEGIN IMMEDIATE")
+    rows = conn.execute(missing, (now,)).fetchall()
+    captions = iter(random.sample(BITING_NOTES, len(BITING_NOTES)))
+    questions = random.sample(FOLLOWUP_QUESTIONS, len(rows))
+    for row, question in zip(rows, questions):
+        if row["status"] == "biting" and not row["note"]:
+            caption = (random.choice(UELGI_NOTES) if row["lake"] == "озеро Уелги"
+                       else next(captions).format(lake=row["lake"]))
+            conn.execute("UPDATE markers SET note = ? WHERE id = ?", (caption, row["id"]))
+        conn.execute("INSERT INTO marker_followups VALUES (?, ?, ?)", (row["id"], now + DISCUSSION_DELAY, question))
+    conn.executemany(
+        "INSERT INTO comments (marker_id, author, display_name, text, created) VALUES (?, 0, 'Клёв Урала', ?, ?)",
+        ((row["marker_id"], row["question"], now) for row in conn.execute(due, (now, now)).fetchall()),
+    )
+
+
+def run_marker_discussions():
+    while True:
+        try:
+            with closing(database()) as conn, conn:
+                refresh_marker_discussions(conn, int(time.time()))
+        except sqlite3.Error as exc:
+            print(f"Метки: {exc}", file=sys.stderr, flush=True)
+        time.sleep(5)
 
 
 def marker_fields(data):
@@ -704,6 +800,8 @@ def application(environ, start_response):
             with closing(database()) as conn, conn:
                 if method == "POST":
                     conn.execute("BEGIN IMMEDIATE")
+                else:
+                    refresh_marker_discussions(conn, now)
                 status, result = marker_comments(conn, environ, method, int(thread[1]), now)
             return json_result(start_response, status, result)
 
@@ -713,7 +811,7 @@ def application(environ, start_response):
                     region = parse_qs(environ.get("QUERY_STRING", "")).get("region", [DEFAULT_REGION])[0]
                     if region not in MAP_FILES:
                         raise ApiError("400 Bad Request", "Выберите область на карте.")
-                    ensure_rotating_markers(conn, now)
+                    refresh_marker_discussions(conn, now)
                     west, south, east, north = map_data(region)["bounds"]
                     rows = conn.execute(
                         "SELECT id, lat, lon, lake, status, note, expires, "
@@ -772,4 +870,5 @@ if __name__ == "__main__":
             print("MAX: для приветствия задайте токен бота в MAX_BOT_TOKEN.", flush=True)
         else:
             print("MAX: для приветствия задайте HTTPS-адрес приложения в MAX_APP_URL.", flush=True)
+        Thread(target=run_marker_discussions, daemon=True).start()
         server.serve_forever()
