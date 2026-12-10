@@ -29,8 +29,8 @@ LIFETIME = 5 * 3600
 SESSION_LIFETIME = 12 * 3600
 ONLINE_WINDOW = 60
 STATUS = {"biting", "quiet"}
-ROTATING_STATUSES = ("biting",) * 7 + ("poll",) * 2 + ("quiet",)
-POLL_QUESTION = "Рыбаки, как рыбалка?"
+ROTATING_STATUSES = ("biting",) * 9 + ("quiet",)
+DISCUSSION_NAMES = ("Андрей", "Макс", "Сергей", "Дима", "Илья", "Виктор", "Павел", "Роман")
 DISCUSSION_DELAY = 10 * 60
 BITING_NOTES = (
     "Кто сегодня на водоёме «{lake}»? Поделитесь, на что берёт.",
@@ -47,6 +47,10 @@ BITING_NOTES = (
     "Какой темп проводки сработал сегодня на водоёме «{lake}»?",
     "Что сегодня ловилось на водоёме «{lake}»? Напишите, если уже проверили.",
     "На водоёме «{lake}» ловили с одной лунки или приходилось перемещаться?",
+    "Стоило ли сегодня на водоёме «{lake}» менять насадку в течение дня?",
+    "Кто был на водоёме «{lake}», какая оснастка оказалась удачной?",
+    "На водоёме «{lake}» клёв лучше шёл сразу после прикормки или позже?",
+    "Поделитесь, в какое время лучше отзывалась рыба на водоёме «{lake}».",
 )
 UELGI_NOTES = (
     "Кто сегодня на Уелгах, отзывается карась на мотыля?",
@@ -75,6 +79,33 @@ FOLLOWUP_QUESTIONS = (
     "Мормышку какого цвета пробовали?",
     "Поклёвки были уверенные или еле заметные?",
     "Кто ещё на месте, как клёв прямо сейчас?",
+    "По одному мотылю насаживали или пучком?",
+    "Пробовали ставить две разные насадки рядом?",
+    "После прикормки сколько ждали первую поклёвку?",
+    "Сработала мелкая мормышка или ставили потяжелее?",
+    "Поклёвки были на подъёме или на опускании?",
+    "На какой проводке рыба отзывалась чаще?",
+    "Поплавок поднимало или сразу тянуло вниз?",
+    "Кто пробовал опарыша, были поклёвки?",
+    "Стало ли лучше ближе к сумеркам?",
+    "Смена насадки помогла, когда клёв стих?",
+    "Рыба брала сразу или сначала теребила насадку?",
+    "С какой глубины начали искать рыбу?",
+    "Были поклёвки на верхнюю мормышку?",
+    "После первой рыбы лунка продолжила работать?",
+    "Кто менял цвет мормышки, какой сработал?",
+    "Какую паузу выдерживали между проводками?",
+    "С прикормкой было больше поклёвок?",
+    "Кто пробовал ловить ночью, во сколько вышла рыба?",
+    "Чаще брало на краю участка или ближе к середине?",
+    "Какая снасть сегодня лучше показала осторожные поклёвки?",
+    "Стоило менять лунку после долгой паузы?",
+    "Пробовали насадить мотыля колечком? Был толк?",
+    "Поклёвки были ближе к камышу или на открытом месте?",
+    "Кто менял кивок, стало лучше видно поклёвки?",
+    "Пробовали поднимать приманку выше обычного?",
+    "Кто ловил поплавочной удочкой, как она сегодня?",
+    "Какая форма мормышки сработала лучше?",
 )
 UELGI_LAKE_ID = "way/32337488"
 MAP_FILES = {region: ROOT / "map" / f"{region}.json.gz" for region in ("chelyabinsk", "sverdlovsk")}
@@ -287,25 +318,30 @@ def poll_lakes(region):
 
 
 def ensure_rotating_markers(conn, now):
-    query = "SELECT MAX(expires), COUNT(CASE WHEN status = 'poll_quiet' THEN 1 END) FROM markers WHERE author = 0"
+    query = ("SELECT MAX(expires), COUNT(CASE WHEN status IN ('poll', 'poll_quiet') THEN 1 END) "
+             "FROM markers WHERE author = 0")
     expires, legacy_count = conn.execute(query).fetchone()
     if expires is not None and expires > now and not legacy_count:
-        return
+        return set()
     conn.execute("BEGIN IMMEDIATE")
     expires, legacy_count = conn.execute(query).fetchone()
     if expires is not None and expires > now:
         if legacy_count:
-            conn.execute("UPDATE markers SET status = 'biting', note = '' WHERE author = 0 AND status = 'poll'")
-            # The previous cycle allocated groups of three quiet markers in regional order.
+            polls = conn.execute("SELECT id, lake FROM markers WHERE author = 0 AND status = 'poll'").fetchall()
+            conn.executemany(
+                "UPDATE markers SET status = 'biting', note = ? WHERE id = ?",
+                ((random.choice(UELGI_NOTES) if row["lake"] == "озеро Уелги"
+                  else random.choice(BITING_NOTES).format(lake=row["lake"]), row["id"]) for row in polls),
+            )
             old = conn.execute(
                 "SELECT id FROM markers WHERE author = 0 AND status = 'poll_quiet' ORDER BY id",
             ).fetchall()
             conn.executemany(
-                "UPDATE markers SET status = ?, note = ? WHERE id = ?",
-                (("quiet", "", row["id"]) if i % 3 == 2 else ("poll", POLL_QUESTION, row["id"])
-                 for i, row in enumerate(old)),
+                "UPDATE markers SET status = ?, note = '' WHERE id = ?",
+                (("quiet" if i % 3 == 2 else "biting", row["id"]) for i, row in enumerate(old)),
             )
-        return
+        return set()
+    previous_questions = {row[0] for row in conn.execute("SELECT question FROM marker_followups")}
     previous = {(row["lat"], row["lon"]): row["note"] for row in conn.execute(
         "SELECT lat, lon, note FROM markers WHERE author = 0",
     )}
@@ -318,7 +354,7 @@ def ensure_rotating_markers(conn, now):
         count = len(ROTATING_STATUSES) - len(pinned)
         chosen = pinned + random.sample(fresh if len(fresh) >= count else candidates, count)
         for (identifier, lat, lon, name), status in zip(chosen, ROTATING_STATUSES):
-            note = POLL_QUESTION if status == "poll" else ""
+            note = ""
             if identifier == UELGI_LAKE_ID:
                 note = random.choice([text for text in UELGI_NOTES if text != previous.get((lat, lon))])
             selected.append((lat, lon, name, status, note))
@@ -330,10 +366,15 @@ def ensure_rotating_markers(conn, now):
         "VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
         ((marker_id, *fields, next_expiry) for marker_id, fields in zip(identifiers, selected)),
     )
+    return previous_questions
+
+
+def discussion_name():
+    return random.choice(DISCUSSION_NAMES) + " · автовопрос"
 
 
 def refresh_marker_discussions(conn, now):
-    ensure_rotating_markers(conn, now)
+    previous_questions = ensure_rotating_markers(conn, now)
     missing = """
         SELECT m.id, m.lake, m.status, m.note FROM markers m
         LEFT JOIN marker_followups f ON f.marker_id = m.id
@@ -347,13 +388,16 @@ def refresh_marker_discussions(conn, now):
           AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.marker_id = m.id AND c.author = 0)
         ORDER BY f.due_at, f.marker_id
     """
+    legacy_comments = "SELECT id FROM comments WHERE author = 0 AND display_name = 'Клёв Урала'"
     if not conn.in_transaction:
-        if not (conn.execute(missing, (now,)).fetchone() or conn.execute(due, (now, now)).fetchone()):
+        if not (conn.execute(missing, (now,)).fetchone() or conn.execute(due, (now, now)).fetchone()
+                or conn.execute(legacy_comments).fetchone()):
             return
         conn.execute("BEGIN IMMEDIATE")
     rows = conn.execute(missing, (now,)).fetchall()
     captions = iter(random.sample(BITING_NOTES, len(BITING_NOTES)))
-    questions = random.sample(FOLLOWUP_QUESTIONS, len(rows))
+    used_questions = previous_questions | {row[0] for row in conn.execute("SELECT question FROM marker_followups")}
+    questions = random.sample([q for q in FOLLOWUP_QUESTIONS if q not in used_questions], len(rows))
     for row, question in zip(rows, questions):
         if row["status"] == "biting" and not row["note"]:
             caption = (random.choice(UELGI_NOTES) if row["lake"] == "озеро Уелги"
@@ -361,8 +405,13 @@ def refresh_marker_discussions(conn, now):
             conn.execute("UPDATE markers SET note = ? WHERE id = ?", (caption, row["id"]))
         conn.execute("INSERT INTO marker_followups VALUES (?, ?, ?)", (row["id"], now + DISCUSSION_DELAY, question))
     conn.executemany(
-        "INSERT INTO comments (marker_id, author, display_name, text, created) VALUES (?, 0, 'Клёв Урала', ?, ?)",
-        ((row["marker_id"], row["question"], now) for row in conn.execute(due, (now, now)).fetchall()),
+        "UPDATE comments SET display_name = ? WHERE id = ?",
+        ((discussion_name(), row["id"]) for row in conn.execute(legacy_comments).fetchall()),
+    )
+    conn.executemany(
+        "INSERT INTO comments (marker_id, author, display_name, text, created) VALUES (?, 0, ?, ?, ?)",
+        ((row["marker_id"], discussion_name(), row["question"], now)
+         for row in conn.execute(due, (now, now)).fetchall()),
     )
 
 

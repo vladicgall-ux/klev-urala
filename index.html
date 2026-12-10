@@ -77,13 +77,11 @@ h3{font-size:.97rem}
 .item p,.empty{color:var(--muted);font-size:.87rem;overflow-wrap:anywhere;white-space:pre-wrap}
 .item time{color:var(--muted);font-size:.75rem;white-space:nowrap}
 .status{font-size:.74rem;font-weight:850}
-.status.biting{color:#17624f}.status.quiet{color:#903c18}.status.poll{color:#34457a}.status.poll_quiet{color:#803b58}
+.status.biting{color:#17624f}.status.quiet{color:#903c18}
 .legend{display:flex;gap:15px;flex-wrap:wrap;padding:9px 13px;color:var(--muted);font-size:.79rem}
 .legend i{display:inline-block;width:9px;height:9px;background:var(--live);border-radius:50%;margin-right:5px}.legend .q{background:var(--quiet)}
 .pin{display:grid;place-items:center;background:var(--live);color:white;border:2px solid white;box-shadow:0 2px 6px #163c37aa;border-radius:50%;font-weight:800}
 .pin.quiet{background:var(--quiet)}
-.pin.poll,.legend .poll{background:#485d9a}
-.pin.poll_quiet{background:#94506b}
 .pin.draft{background:#ffcf77;color:#173a36;cursor:grab}
 .pin.draft.invalid{background:#fff0df;color:#963c22;border-color:#bc573b}
 .lake-label{pointer-events:none;white-space:nowrap;color:#153e50;font-weight:750;font-size:12px;text-shadow:0 1px 2px #f4f4eb,0 -1px 2px #f4f4eb,1px 0 2px #f4f4eb,-1px 0 2px #f4f4eb}
@@ -198,7 +196,7 @@ fieldset legend{font-weight:700;font-size:.9rem}
     </div>
     <div id="map"><p id="map-load" class="notice">Загрузка карты…</p></div>
     <div id="map-message" class="map-message" hidden></div>
-    <div class="legend"><span><i class="water"></i>Озёра</span><span><i></i>Клюёт</span><span><i class="q"></i>Не клюёт</span><span><i class="poll"></i>Опрос</span></div>
+    <div class="legend"><span><i class="water"></i>Озёра</span><span><i></i>Клюёт</span><span><i class="q"></i>Не клюёт</span></div>
   </section>
   <section class="feed" aria-label="Лента меток">
     <div class="feed-title"><h2>Свежие метки</h2><span class="count" id="count">0</span></div>
@@ -206,7 +204,6 @@ fieldset legend{font-weight:700;font-size:.9rem}
       <button type="button" data-filter="all" aria-pressed="true">Все</button>
       <button type="button" data-filter="biting" aria-pressed="false">Клюёт</button>
       <button type="button" data-filter="quiet" aria-pressed="false">Не клюёт</button>
-      <button type="button" data-filter="poll" aria-pressed="false">Опросы</button>
     </div>
     <div class="items" id="items"><p class="empty">Загрузка меток…</p></div>
   </section>
@@ -299,9 +296,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const demo = document.documentElement.dataset.demo === 'true';
   const $ = (id) => document.getElementById(id);
-  const statuses = {biting:'Клюёт', quiet:'Не клюёт', poll:'Опрос · Клюёт?', poll_quiet:'Опрос · Не клюёт?'};
-  const pinSymbols = {biting:'＋', quiet:'−', poll:'?', poll_quiet:'−?'};
-  const isPoll = (marker) => marker.status === 'poll' || marker.status === 'poll_quiet';
+  const statuses = {biting:'Клюёт', quiet:'Не клюёт'};
+  const pinSymbols = {biting:'＋', quiet:'−'};
   const form = $('report-form');
   const dialog = $('report');
   const threadDialog = $('thread');
@@ -382,7 +378,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function render() {
     clearTimeout(activeTimer);
     const active = markers.filter(m => m.expires > now());
-    const visible = active.filter(m => filter === 'all' || m.status === filter || (filter === 'poll' && isPoll(m)));
+    const visible = active.filter(m => filter === 'all' || m.status === filter);
     $('count').textContent = visible.length;
     const list = $('items');
     list.replaceChildren();
@@ -428,7 +424,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     const untilNext = Math.min(60,...active.map(m=>m.expires-now()));
     activeTimer = setTimeout(() => {
-      if (active.some(m => isPoll(m) && m.expires <= now())) refresh();
+      if (active.some(m => m.expires <= now())) refresh();
       render();
     },Math.max(1,untilNext)*1000);
   }
