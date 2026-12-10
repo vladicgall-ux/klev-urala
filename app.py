@@ -29,7 +29,7 @@ LIFETIME = 5 * 3600
 SESSION_LIFETIME = 12 * 3600
 ONLINE_WINDOW = 60
 STATUS = {"biting", "quiet"}
-ROTATING_STATUSES = ("biting",) * 9 + ("quiet",)
+MARKER_INTERVAL = 3600
 DISCUSSION_LABEL = " · Вопрос от «Клёва Урала»"
 LEGACY_DISCUSSION_LABEL = " · автовопрос"
 DISCUSSION_NAMES = ("Андрей", "Макс", "Сергей", "Дима", "Илья", "Виктор", "Павел", "Роман")
@@ -147,6 +147,10 @@ def database():
             singleton INTEGER PRIMARY KEY CHECK(singleton = 1), last_id INTEGER NOT NULL
         );
         INSERT OR IGNORE INTO marker_ids SELECT 1, COALESCE(MAX(id), 0) FROM markers;
+        CREATE TABLE IF NOT EXISTS marker_rotation (
+            singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+            first_slot INTEGER NOT NULL, last_slot INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS comments (
             id INTEGER PRIMARY KEY, marker_id INTEGER NOT NULL REFERENCES markers(id) ON DELETE CASCADE,
             author INTEGER NOT NULL, display_name TEXT NOT NULL, text TEXT NOT NULL,
@@ -320,53 +324,44 @@ def poll_lakes(region):
 
 
 def ensure_rotating_markers(conn, now):
-    query = ("SELECT MAX(expires), COUNT(CASE WHEN status IN ('poll', 'poll_quiet') THEN 1 END) "
-             "FROM markers WHERE author = 0")
-    expires, legacy_count = conn.execute(query).fetchone()
-    if expires is not None and expires > now and not legacy_count:
+    slot = now // MARKER_INTERVAL
+    query = "SELECT first_slot, last_slot FROM marker_rotation WHERE singleton = 1"
+    rotation = conn.execute(query).fetchone()
+    if rotation is not None and rotation["last_slot"] >= slot:
         return set()
     conn.execute("BEGIN IMMEDIATE")
-    expires, legacy_count = conn.execute(query).fetchone()
-    if expires is not None and expires > now:
-        if legacy_count:
-            polls = conn.execute("SELECT id, lake FROM markers WHERE author = 0 AND status = 'poll'").fetchall()
-            conn.executemany(
-                "UPDATE markers SET status = 'biting', note = ? WHERE id = ?",
-                ((random.choice(UELGI_NOTES) if row["lake"] == "озеро Уелги"
-                  else random.choice(BITING_NOTES).format(lake=row["lake"]), row["id"]) for row in polls),
-            )
-            old = conn.execute(
-                "SELECT id FROM markers WHERE author = 0 AND status = 'poll_quiet' ORDER BY id",
-            ).fetchall()
-            conn.executemany(
-                "UPDATE markers SET status = ?, note = '' WHERE id = ?",
-                (("quiet" if i % 3 == 2 else "biting", row["id"]) for i, row in enumerate(old)),
-            )
+    rotation = conn.execute(query).fetchone()
+    if rotation is not None and rotation["last_slot"] >= slot:
         return set()
+    first_slot = rotation["first_slot"] if rotation is not None else slot
+    offset = slot - first_slot
+    region = DEFAULT_REGION if offset % 2 == 0 else "sverdlovsk"
+
     previous_questions = {row[0] for row in conn.execute("SELECT question FROM marker_followups")}
     previous = {(row["lat"], row["lon"]): row["note"] for row in conn.execute(
-        "SELECT lat, lon, note FROM markers WHERE author = 0",
+        "SELECT lat, lon, note FROM markers WHERE author = 0 ORDER BY id",
     )}
-    selected = []
-    for region in MAP_FILES:
-        lakes = poll_lakes(region)
-        pinned = [lake for lake in lakes if lake[0] == UELGI_LAKE_ID and region == DEFAULT_REGION]
-        candidates = [lake for lake in lakes if lake not in pinned]
+    lakes = poll_lakes(region)
+    note = ""
+    if region == DEFAULT_REGION and offset % 4 == 0:
+        _, lat, lon, lake = next(lake for lake in lakes if lake[0] == UELGI_LAKE_ID)
+        note = random.choice([text for text in UELGI_NOTES if text != previous.get((lat, lon))])
+    else:
+        candidates = [lake for lake in lakes if lake[0] != UELGI_LAKE_ID]
         fresh = [lake for lake in candidates if lake[1:3] not in previous]
-        count = len(ROTATING_STATUSES) - len(pinned)
-        chosen = pinned + random.sample(fresh if len(fresh) >= count else candidates, count)
-        for (identifier, lat, lon, name), status in zip(chosen, ROTATING_STATUSES):
-            note = ""
-            if identifier == UELGI_LAKE_ID:
-                note = random.choice([text for text in UELGI_NOTES if text != previous.get((lat, lon))])
-            selected.append((lat, lon, name, status, note))
-    next_expiry = now + LIFETIME if expires is None else expires + ((now - expires) // LIFETIME + 1) * LIFETIME
-    identifiers = allocate_marker_ids(conn, len(selected))
-    conn.execute("DELETE FROM markers WHERE author = 0")
-    conn.executemany(
+        _, lat, lon, lake = random.choice(fresh or candidates)
+
+    status = "quiet" if (offset // 2) % 10 == 9 else "biting"
+    marker_id = next(iter(allocate_marker_ids(conn, 1)))
+    conn.execute("DELETE FROM markers WHERE author = 0 AND expires <= ?", (now,))
+    conn.execute(
         "INSERT INTO markers (id, lat, lon, lake, status, note, author, expires) "
         "VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
-        ((marker_id, *fields, next_expiry) for marker_id, fields in zip(identifiers, selected)),
+        (marker_id, lat, lon, lake, status, note, now + LIFETIME),
+    )
+    conn.execute(
+        "INSERT INTO marker_rotation VALUES (1, ?, ?) "
+        "ON CONFLICT(singleton) DO UPDATE SET last_slot = excluded.last_slot", (first_slot, slot),
     )
     return previous_questions
 
@@ -873,8 +868,12 @@ def application(environ, start_response):
                         "SELECT id, lat, lon, lake, status, note, expires, "
                         "(SELECT COUNT(*) FROM comments WHERE marker_id = markers.id) AS comment_count FROM markers "
                         "WHERE expires > ? AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? "
+                        "AND status IN ('biting', 'quiet') "
+                        "AND (author <> 0 OR NOT EXISTS (SELECT 1 FROM markers newer "
+                        "WHERE newer.author = 0 AND newer.lat = markers.lat AND newer.lon = markers.lon "
+                        "AND newer.id > markers.id AND newer.expires > ?)) "
                         "ORDER BY expires DESC, id DESC",
-                        (now, south, north, west, east),
+                        (now, south, north, west, east, now),
                     ).fetchall()
                     result = {
                         "markers": [dict(row) for row in rows if lake_at(row["lat"], row["lon"], region)],
