@@ -2,7 +2,6 @@
 from contextlib import closing
 from functools import lru_cache
 import gzip
-from decimal import Decimal
 import hashlib
 import hmac
 import json
@@ -60,6 +59,21 @@ UELGI_NOTES = (
     "Как карась на Уелгах сегодня: у дна или выше?",
     "Кто рыбачит на Уелгах, на какой глубине были поклёвки?",
     "Как по времени на Уелгах: карась активнее утром или к обеду?",
+)
+CATCH_EXAMPLE_LABEL = " Пример улова: "
+CATCH_EXAMPLES = (
+    "На 2,8 м брала плотва. Поймал около 1 кг на мотыля, прикармливал сухарями.",
+    "На 4 м со дна клевал подлещик. Улов 1,5 кг, прикормка с кормовым мотылём.",
+    "На глубине 2,5 м отозвался окунь. Поймал 800 г на мелкую мормышку с мотылём.",
+    "Плотва брала на 3,5 м. Набрал 1,2 кг, подсыпал немного мелкой зимней прикормки.",
+    "На 3 м попадался окунь. Взял около 1 кг на мормышку, прикармливал щепоткой мотыля.",
+    "На 5 м нашёл подлещика. Поймал 1,3 кг, в лунку добавлял сухари с мотылём.",
+)
+UELGI_CATCH_EXAMPLES = (
+    "Карась брал у дна на 3,2 м. Поймал 2,5 кг на мотыля, прикармливал кормовым мотылём.",
+    "На глубине 2,7 м поймал 1,8 кг карася. В лунку добавлял сухари и щепотку мотыля.",
+    "Карась подошёл на 3,8 м. Взял около 2 кг, прикармливал манкой с сухарями.",
+    "На 3 м клевал карась. Поймал 1,5 кг на мотыля, кормил понемногу сухарями.",
 )
 FOLLOWUP_QUESTIONS = (
     "На что сегодня лучше берёт?",
@@ -151,11 +165,6 @@ def database():
         CREATE TABLE IF NOT EXISTS marker_rotation (
             singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
             first_slot INTEGER NOT NULL, last_slot INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS scheduled_catches (
-            id INTEGER PRIMARY KEY, author INTEGER NOT NULL, region TEXT NOT NULL,
-            water_id TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL,
-            lake TEXT NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS comments (
             id INTEGER PRIMARY KEY, marker_id INTEGER NOT NULL REFERENCES markers(id) ON DELETE CASCADE,
@@ -342,11 +351,6 @@ def ensure_rotating_markers(conn, now):
     first_slot = rotation["first_slot"] if rotation is not None else slot
     offset = slot - first_slot
     region = DEFAULT_REGION if offset % 2 == 0 else "sverdlovsk"
-    uelgi_slot = region == DEFAULT_REGION and offset % 4 == 0
-    catch = conn.execute(
-        "SELECT * FROM scheduled_catches WHERE region = ? AND (water_id = ?) = ? ORDER BY id LIMIT 1",
-        (region, UELGI_LAKE_ID, uelgi_slot),
-    ).fetchone()
 
     previous_questions = {row[0] for row in conn.execute("SELECT question FROM marker_followups")}
     previous = {(row["lat"], row["lon"]): row["note"] for row in conn.execute(
@@ -354,27 +358,25 @@ def ensure_rotating_markers(conn, now):
     )}
     lakes = poll_lakes(region)
     note = ""
-    author = 0
-    status = "quiet" if (offset // 2) % 10 == 9 else "biting"
-    if catch:
-        lat, lon, lake, status, note, author = (
-            catch[k] for k in ("lat", "lon", "lake", "status", "note", "author")
-        )
-        conn.execute("DELETE FROM scheduled_catches WHERE id = ?", (catch["id"],))
-    elif uelgi_slot:
+    if region == DEFAULT_REGION and offset % 4 == 0:
         _, lat, lon, lake = next(lake for lake in lakes if lake[0] == UELGI_LAKE_ID)
-        note = random.choice([text for text in UELGI_NOTES if text != previous.get((lat, lon))])
+        last_note = previous.get((lat, lon), "")
+        last_question, _, last_example = last_note.partition(CATCH_EXAMPLE_LABEL)
+        question = random.choice([text for text in UELGI_NOTES if text != last_question])
+        example = random.choice([text for text in UELGI_CATCH_EXAMPLES if text != last_example])
+        note = question + CATCH_EXAMPLE_LABEL + example
     else:
         candidates = [lake for lake in lakes if lake[0] != UELGI_LAKE_ID]
         fresh = [lake for lake in candidates if lake[1:3] not in previous]
         _, lat, lon, lake = random.choice(fresh or candidates)
 
+    status = "quiet" if (offset // 2) % 10 == 9 else "biting"
     marker_id = next(iter(allocate_marker_ids(conn, 1)))
     conn.execute("DELETE FROM markers WHERE author = 0 AND expires <= ?", (now,))
     conn.execute(
         "INSERT INTO markers (id, lat, lon, lake, status, note, author, expires) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (marker_id, lat, lon, lake, status, note, author, now + LIFETIME),
+        "VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+        (marker_id, lat, lon, lake, status, note, now + LIFETIME),
     )
     conn.execute(
         "INSERT INTO marker_rotation VALUES (1, ?, ?) "
@@ -418,8 +420,10 @@ def refresh_marker_discussions(conn, now):
     questions = random.sample([q for q in FOLLOWUP_QUESTIONS if q not in used_questions], len(rows))
     for row, question in zip(rows, questions):
         if row["status"] == "biting" and not row["note"]:
-            caption = (random.choice(UELGI_NOTES) if row["lake"] == "озеро Уелги"
-                       else next(captions).format(lake=row["lake"]))
+            uelgi = row["lake"] == "озеро Уелги"
+            question_text = random.choice(UELGI_NOTES) if uelgi else next(captions).format(lake=row["lake"])
+            example = random.choice(UELGI_CATCH_EXAMPLES if uelgi else CATCH_EXAMPLES)
+            caption = question_text + CATCH_EXAMPLE_LABEL + example
             conn.execute("UPDATE markers SET note = ? WHERE id = ?", (caption, row["id"]))
         conn.execute("INSERT INTO marker_followups VALUES (?, ?, ?)", (row["id"], now + DISCUSSION_DELAY, question))
     for row in conn.execute(legacy_comments, legacy_args).fetchall():
@@ -463,38 +467,6 @@ def marker_fields(data):
     if water is None:
         raise ApiError("400 Bad Request", "Метки можно ставить только внутри озёр на карте выбранной области.")
     return lat, lon, water[1] or lake.strip(), status, note.strip()
-
-
-def catch_note(data, note, scheduled, status):
-    catch = data.get("catch")
-    if catch is None and not scheduled:
-        return note
-    if not isinstance(catch, dict):
-        raise ApiError("400 Bad Request", "Заполните данные об улове.")
-    details = []
-    for key, label, maximum in (
-        ("fish", "Рыба", 60), ("weight", "Улов", 10),
-        ("depth", "Глубина", 10), ("groundbait", "Прикормка", 100),
-        ("bait", "Насадка", 80),
-    ):
-        value = catch.get(key, "")
-        if not isinstance(value, str) or len(value.strip()) > maximum:
-            raise ApiError("400 Bad Request", f"Проверьте поле «{label}».")
-        value = value.strip()
-        if key in ("weight", "depth") and value:
-            unit = "кг" if key == "weight" else "м"
-            number = value.replace(",", ".")
-            if not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,3})?", number) or Decimal(number) <= 0:
-                raise ApiError("400 Bad Request", f"Укажите положительное число в поле «{label}» ({unit}).")
-            value = f"{format(Decimal(number).normalize(), 'f').replace('.', ',')} {unit}"
-        if not value and scheduled and key != "bait":
-            raise ApiError("400 Bad Request", f"Заполните поле «{label}» для публикации по расписанию.")
-        if value:
-            details.append(f"{label}: {value}")
-    if details and status != "biting":
-        raise ApiError("400 Bad Request", "Для отчёта об улове выберите «Клюёт».")
-    summary = " · ".join(details)
-    return ". ".join(filter(None, (summary, note)))
 
 
 def json_result(start_response, status, value):
@@ -929,32 +901,16 @@ def application(environ, start_response):
                         "now": now,
                     }
                 else:
-                    conn.execute("BEGIN IMMEDIATE")
                     author = session_author(conn, environ, now)
-                    data = request_json(environ)
-                    lat, lon, lake, status, note = marker_fields(data)
-                    scheduled = data.get("scheduled") is True
-                    if scheduled:
-                        require_admin(conn, environ, now)
-                    note = catch_note(data, note, scheduled, status)
-                    fields = (lat, lon, lake, status, note)
+                    fields = marker_fields(request_json(environ))
                     record_presence(conn, author, now)
-                    if scheduled:
-                        region = data.get("region", DEFAULT_REGION)
-                        water_id = lake_at(lat, lon, region)[0]
-                        conn.execute(
-                            "INSERT INTO scheduled_catches (author, region, water_id, lat, lon, lake, status, note) "
-                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (author, region, water_id, *fields),
-                        )
-                        result = {"scheduled": True}
-                    else:
-                        marker_id = next(iter(allocate_marker_ids(conn, 1)))
-                        conn.execute("DELETE FROM markers WHERE expires <= ? AND author <> 0", (now,))
-                        conn.execute(
-                            "INSERT INTO markers (id, lat, lon, lake, status, note, author, expires) "
-                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (marker_id, *fields, author, now + LIFETIME),
-                        )
-                        result = {"id": marker_id, "expires": now + LIFETIME, "comment_count": 0, "note": note}
+                    marker_id = next(iter(allocate_marker_ids(conn, 1)))
+                    conn.execute("DELETE FROM markers WHERE expires <= ? AND author <> 0", (now,))
+                    conn.execute(
+                        "INSERT INTO markers (id, lat, lon, lake, status, note, author, expires) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (marker_id, *fields, author, now + LIFETIME),
+                    )
+                    result = {"id": marker_id, "expires": now + LIFETIME, "comment_count": 0}
             return json_result(start_response, "200 OK" if method == "GET" else "201 Created", result)
 
         raise ApiError("404 Not Found", "Страница не найдена.")

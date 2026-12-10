@@ -93,10 +93,6 @@ dialog::backdrop{background:#0b2426a8}
 dialog h2{margin-bottom:13px;font-size:1.4rem}
 form{display:grid;gap:12px}
 form>label{display:grid;gap:4px;font-weight:700;font-size:.9rem}
-#catch-details{border:1px solid var(--line);border-radius:8px;padding:8px}
-#catch-details summary{cursor:pointer;font-weight:700}
-#catch-details label{display:grid;gap:4px;margin-top:8px;font-size:.9rem;font-weight:700}
-#catch-schedule{display:flex;align-items:center}
 form input[type=text],textarea{border:1px solid #b8c5bc;border-radius:8px;padding:8px;width:100%;color:var(--ink);background:white}
 fieldset{border:1px solid var(--line);border-radius:8px;padding:8px 10px;display:flex;gap:15px}
 fieldset legend{font-weight:700;font-size:.9rem}
@@ -228,16 +224,7 @@ fieldset legend{font-weight:700;font-size:.9rem}
       <label><input name="status" type="radio" value="biting" required> Клюёт</label>
       <label><input name="status" type="radio" value="quiet" required> Не клюёт</label>
     </fieldset>
-    <details id="catch-details" hidden>
-      <summary>Добавить отчёт об улове</summary>
-      <label>Какая рыба<input name="fish" type="text" maxlength="60" placeholder="Например, карась"></label>
-      <label>Вес улова, кг<input name="weight" type="text" inputmode="decimal" maxlength="10" placeholder="Например, 2,5"></label>
-      <label>Глубина, м<input name="depth" type="text" inputmode="decimal" maxlength="10" placeholder="Например, 3,2"></label>
-      <label>Прикормка<input name="groundbait" type="text" maxlength="100" placeholder="Например, кормовой мотыль"></label>
-      <label>На что ловили<input name="bait" type="text" maxlength="80" placeholder="Например, мотыль на мормышке"></label>
-    </details>
-    <label>Комментарий <textarea name="note" rows="3" maxlength="280" placeholder="Что ещё стоит знать об этом месте?"></textarea></label>
-    <label id="catch-schedule" hidden><input name="scheduled" type="checkbox"> Поставить отчёт в очередь</label>
+    <label>Комментарий <textarea name="note" rows="3" maxlength="280" placeholder="Что ловится, на что и на какой глубине"></textarea></label>
     <p class="notice">Метка исчезнет с карты через 5 часов.</p>
     <p class="error" id="form-error" role="alert" hidden></p>
     <div class="actions"><button class="soft" id="cancel-form" type="button">Отмена</button><button class="primary" id="publish" type="submit">Опубликовать</button></div>
@@ -591,8 +578,6 @@ document.addEventListener('DOMContentLoaded', () => {
     const lake = point && lakeAt(point);
     if (!lake) return;
     form.reset();
-    $('catch-details').open = false;
-    updateCatchFields();
     $('form-error').hidden = true;
     $('report-coordinates').textContent = 'Координаты: ' + coordinates(point.lat,point.lng);
     form.elements.lake.value = lake.name;
@@ -1044,47 +1029,25 @@ document.addEventListener('DOMContentLoaded', () => {
   $('cancel-point').onclick = stopPicking;
   $('confirm-point').onclick = confirmPoint;
   $('cancel-form').onclick = () => dialog.close();
-  function updateCatchFields() {
-    const biting = form.querySelector('input[value="biting"]').checked;
-    $('catch-details').hidden = !biting;
-    $('catch-schedule').hidden = !biting || demo || $('admin-open').hidden;
-    if ($('catch-schedule').hidden) form.elements.scheduled.checked = false;
-  }
-  for (const status of form.querySelectorAll('input[name="status"]')) status.onchange = updateCatchFields;
-  form.elements.scheduled.onchange = () => {
-    if (form.elements.scheduled.checked) $('catch-details').open = true;
-  };
   form.onsubmit = async (event) => {
     event.preventDefault();
     const data = new FormData(form);
     const report = {region,lake:data.get('lake').trim() || 'Точка рыбалки',status:data.get('status'),note:data.get('note').trim(),lat:point.lat,lon:point.lng};
-    const catchLabels = {fish:'Рыба',weight:'Улов',depth:'Глубина',groundbait:'Прикормка',bait:'Насадка'};
-    if (report.status === 'biting') {
-      report.catch = Object.fromEntries(Object.keys(catchLabels).map(key => [key,data.get(key).trim()]));
-    }
-    if (!$('catch-schedule').hidden && form.elements.scheduled.checked) report.scheduled = true;
     const errorEl = $('form-error');
     errorEl.hidden=true;
     $('publish').disabled=true;
     try {
       if (demo) {
-        const units = {weight:' кг',depth:' м'};
-        const details = Object.entries(report.catch || {}).filter(([,value]) => value)
-          .map(([key,value]) => catchLabels[key] + ': ' + value + (units[key] || ''));
-        report.note = [details.join(' · '),report.note].filter(Boolean).join('. ');
         localDemo.push({...report,id:String(Date.now()),expires:now()+18000});
         saveDemo();
       } else {
         const created = await api('markers',report);
-        if (!created.scheduled) {
-          markers.unshift({...report,...created});
-          render();
-        }
+        markers.unshift({...report,...created});
+        render();
       }
       dialog.close();
       stopPicking();
-      showToast(report.scheduled ? 'Отчёт добавлен в очередь публикаций.' :
-        demo ? 'Демо-метка добавлена на этом устройстве.' : 'Метка опубликована на 5 часов.');
+      showToast(demo ? 'Демо-метка добавлена на этом устройстве.' : 'Метка опубликована на 5 часов.');
       refresh();
     } catch(error) {
       errorEl.textContent=error.message;
