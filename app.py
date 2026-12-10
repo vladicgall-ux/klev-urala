@@ -30,6 +30,8 @@ SESSION_LIFETIME = 12 * 3600
 ONLINE_WINDOW = 60
 STATUS = {"biting", "quiet"}
 ROTATING_STATUSES = ("biting",) * 9 + ("quiet",)
+DISCUSSION_LABEL = " · Вопрос от «Клёва Урала»"
+LEGACY_DISCUSSION_LABEL = " · автовопрос"
 DISCUSSION_NAMES = ("Андрей", "Макс", "Сергей", "Дима", "Илья", "Виктор", "Павел", "Роман")
 DISCUSSION_DELAY = 10 * 60
 BITING_NOTES = (
@@ -370,7 +372,7 @@ def ensure_rotating_markers(conn, now):
 
 
 def discussion_name():
-    return random.choice(DISCUSSION_NAMES) + " · автовопрос"
+    return random.choice(DISCUSSION_NAMES) + DISCUSSION_LABEL
 
 
 def refresh_marker_discussions(conn, now):
@@ -388,10 +390,14 @@ def refresh_marker_discussions(conn, now):
           AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.marker_id = m.id AND c.author = 0)
         ORDER BY f.due_at, f.marker_id
     """
-    legacy_comments = "SELECT id FROM comments WHERE author = 0 AND display_name = 'Клёв Урала'"
+    legacy_comments = (
+        "SELECT id, display_name FROM comments WHERE author = 0 "
+        "AND (display_name = 'Клёв Урала' OR display_name LIKE ?)"
+    )
+    legacy_args = ("%" + LEGACY_DISCUSSION_LABEL,)
     if not conn.in_transaction:
         if not (conn.execute(missing, (now,)).fetchone() or conn.execute(due, (now, now)).fetchone()
-                or conn.execute(legacy_comments).fetchone()):
+                or conn.execute(legacy_comments, legacy_args).fetchone()):
             return
         conn.execute("BEGIN IMMEDIATE")
     rows = conn.execute(missing, (now,)).fetchall()
@@ -404,10 +410,11 @@ def refresh_marker_discussions(conn, now):
                        else next(captions).format(lake=row["lake"]))
             conn.execute("UPDATE markers SET note = ? WHERE id = ?", (caption, row["id"]))
         conn.execute("INSERT INTO marker_followups VALUES (?, ?, ?)", (row["id"], now + DISCUSSION_DELAY, question))
-    conn.executemany(
-        "UPDATE comments SET display_name = ? WHERE id = ?",
-        ((discussion_name(), row["id"]) for row in conn.execute(legacy_comments).fetchall()),
-    )
+    for row in conn.execute(legacy_comments, legacy_args).fetchall():
+        name = row["display_name"]
+        updated = (name.removesuffix(LEGACY_DISCUSSION_LABEL) + DISCUSSION_LABEL
+                   if name.endswith(LEGACY_DISCUSSION_LABEL) else discussion_name())
+        conn.execute("UPDATE comments SET display_name = ? WHERE id = ?", (updated, row["id"]))
     conn.executemany(
         "INSERT INTO comments (marker_id, author, display_name, text, created) VALUES (?, 0, ?, ?, ?)",
         ((row["marker_id"], discussion_name(), row["question"], now)
