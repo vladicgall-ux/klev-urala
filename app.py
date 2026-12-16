@@ -70,10 +70,10 @@ CATCH_EXAMPLES = (
     "На 5 м нашёл подлещика. Поймал 1,3 кг, в лунку добавлял сухари с мотылём.",
 )
 UELGI_CATCH_EXAMPLES = (
-    "Карась брал у дна на 3,2 м. Поймал 2,5 кг на мотыля, прикармливал кормовым мотылём.",
-    "На глубине 2,7 м поймал 1,8 кг карася. В лунку добавлял сухари и щепотку мотыля.",
-    "Карась подошёл на 3,8 м. Взял около 2 кг, прикармливал манкой с сухарями.",
-    "На 3 м клевал карась. Поймал 1,5 кг на мотыля, кормил понемногу сухарями.",
+    "Карась брал у дна на 3,2 м. Вчетвером поймали {weight} кг на мотыля, прикармливали кормовым мотылём.",
+    "На глубине 2,7 м вчетвером поймали {weight} кг карася. В лунки добавляли сухари и щепотку мотыля.",
+    "Карась подошёл на 3,8 м. Улов на четверых составил {weight} кг, прикармливали манкой с сухарями.",
+    "На 3 м клевал карась. На четверых вышло {weight} кг, ловили на мотыля и понемногу кормили сухарями.",
 )
 FOLLOWUP_QUESTIONS = (
     "На что сегодня лучше берёт?",
@@ -338,6 +338,13 @@ def poll_lakes(region):
     return tuple(lakes.values())
 
 
+def uelgi_catch_example(previous=""):
+    match = re.search(r"\b(\d+) кг\b", previous)
+    last_weight = int(match[1]) if match else None
+    weight = random.choice([value for value in range(5, 21) if value != last_weight])
+    return random.choice(UELGI_CATCH_EXAMPLES).format(weight=weight)
+
+
 def ensure_rotating_markers(conn, now):
     slot = now // MARKER_INTERVAL
     query = "SELECT first_slot, last_slot FROM marker_rotation WHERE singleton = 1"
@@ -363,7 +370,7 @@ def ensure_rotating_markers(conn, now):
         last_note = previous.get((lat, lon), "")
         last_question, _, last_example = last_note.partition(CATCH_EXAMPLE_LABEL)
         question = random.choice([text for text in UELGI_NOTES if text != last_question])
-        example = random.choice([text for text in UELGI_CATCH_EXAMPLES if text != last_example])
+        example = uelgi_catch_example(last_example)
         note = question + CATCH_EXAMPLE_LABEL + example
     else:
         candidates = [lake for lake in lakes if lake[0] != UELGI_LAKE_ID]
@@ -422,7 +429,7 @@ def refresh_marker_discussions(conn, now):
         if row["status"] == "biting" and not row["note"]:
             uelgi = row["lake"] == "озеро Уелги"
             question_text = random.choice(UELGI_NOTES) if uelgi else next(captions).format(lake=row["lake"])
-            example = random.choice(UELGI_CATCH_EXAMPLES if uelgi else CATCH_EXAMPLES)
+            example = uelgi_catch_example() if uelgi else random.choice(CATCH_EXAMPLES)
             caption = question_text + CATCH_EXAMPLE_LABEL + example
             conn.execute("UPDATE markers SET note = ? WHERE id = ?", (caption, row["id"]))
         conn.execute("INSERT INTO marker_followups VALUES (?, ?, ?)", (row["id"], now + DISCUSSION_DELAY, question))
